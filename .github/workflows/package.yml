@@ -47,7 +47,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: UniXNU/UniXNU
-          ref: main
+          # xpad: pinned to the core commit this tree last packaged against (2026-11-27).
+          # Tracking main broke the build once the core's GopFramebuffer gained queuedAfter.
+          ref: 07f09162131b2d5c81062a28a80ca9da51f19cbf
           path: UniXNU
           submodules: recursive
 
@@ -61,7 +63,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Denis0x00/uefi-j716f
-          ref: main
+          # xpad: pinned to the UEFI commit of the same known-good packaging run.
+          ref: 414ff3f709c2e106bdbd954315d8c76d0bb6c162
           path: uefi-j716f
           submodules: false
 
