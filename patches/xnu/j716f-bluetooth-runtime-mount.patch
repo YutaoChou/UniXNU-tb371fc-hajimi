@@ -1,0 +1,205 @@
+diff -ruN a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c	2026-12-02 13:50:00.000000000 +0800
++++ b/bsd/kern/kern_exec.c	2026-12-02 13:50:00.000000000 +0800
+@@ -7213,6 +7213,10 @@
+ volatile int native_gpu_addon4_status = -1;
+ volatile int native_gpu_addon5_stage = 0;
+ volatile int native_gpu_addon5_status = -1;
++volatile int native_gpu_addon6_stage = 0;
++volatile int native_gpu_addon6_status = -1;
++volatile int native_gpu_addon7_stage = 0;
++volatile int native_gpu_addon7_status = -1;
+ /* j716f: wifi-xpc/ files the addon install wrote this boot (see the Wi-Fi service mount below). */
+ static int tb371_wifi_xpc_written;
+ /* j716f: the install's last successfully written file this boot, for the full sync after the loop. */
+@@ -7749,6 +7753,20 @@
+ 		    "/System/Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Info.plist", &native_gpu_addon5_stage, &native_gpu_addon5_status);
+ 		printf("tb371 audio: HAL mount stage %d status %d\n", native_gpu_addon5_stage, native_gpu_addon5_status);
+ 	}
++	/* j716f: QCA6390 Bluetooth userspace runtime (QcaBTType0.dylib in /usr/lib; BlueTool + patched bluetoothd in /usr/sbin),
++	 * opt-in via tb371-bt-runtime=1. Preserves standard system paths for launchd policy and dyld lookup. */
++	uint32_t bt_runtime = 0;
++	if (PE_parse_boot_argn("tb371-bt-runtime", &bt_runtime, sizeof(bt_runtime)) && (bt_runtime & 1)) {
++		static const char bt_lib_source[] = "/private/var/ngpu/bluetooth-lib", bt_lib_point[] = "/usr/lib";
++		static const char bt_bin_source[] = "/private/var/ngpu/bluetooth-bin", bt_bin_point[] = "/usr/sbin";
++		native_gpu_addon_mount(p, scratch, 0x600, bt_lib_source, sizeof(bt_lib_source), bt_lib_point, sizeof(bt_lib_point),
++		    "/usr/lib/dyld", "/usr/lib/QcaBTType0.dylib", &native_gpu_addon6_stage, &native_gpu_addon6_status);
++		if (native_gpu_addon6_stage == 5 && !native_gpu_addon6_status) {
++			native_gpu_addon_mount(p, scratch, 0x600, bt_bin_source, sizeof(bt_bin_source), bt_bin_point, sizeof(bt_bin_point),
++			    "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime", &native_gpu_addon7_stage, &native_gpu_addon7_status);
++		}
++		printf("[bluetooth-runtime] library=%d/%d executables=%d/%d\n", native_gpu_addon6_stage, native_gpu_addon6_status, native_gpu_addon7_stage, native_gpu_addon7_status);
++	}
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);
+diff -ruN a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
+--- a/bsd/kern/kern_priv.c	2026-12-02 13:50:00.000000000 +0800
++++ b/bsd/kern/kern_priv.c	2026-12-02 13:50:00.000000000 +0800
+@@ -63,6 +63,8 @@
+ #include <sys/proc.h>
+ #include <sys/systm.h>
+ #include <sys/kauth.h>
++#include <pexpert/pexpert.h>
++#include <string.h>
+ 
+ #if CONFIG_MACF
+ #include <security/mac_framework.h>
+@@ -89,8 +91,23 @@
+ 	 * UIKit processes (SpringBoard, apps) abort with "Failed to create work interval"
+ 	 * without it. This board loads no Sandbox/AMFI privilege policy that would grant it,
+ 	 * and the policy set that is present denies it, so it is decided before the policies.
++	 * Likewise, bluetoothd (mobile, UID 501) and audiomxd (_coreaudiod, UID 202) use
++	 * Skywalk user pipes and low-latency channels for Bluetooth A2DP audio; without an
++	 * AMFI privilege-grant policy, nxprov_create() and ch_open() reject them with EPERM.
+ 	 */
+-	if (priv == PRIV_WORK_INTERVAL) {
++	if (priv == PRIV_WORK_INTERVAL ||
++	    priv == PRIV_AUDIO_LATENCY ||
++	    priv == PRIV_SKYWALK_REGISTER_USER_PIPE ||
++	    priv == PRIV_SKYWALK_REGISTER_KERNEL_PIPE ||
++	    priv == PRIV_SKYWALK_LOW_LATENCY_CHANNEL ||
++	    priv == PRIV_SKYWALK_OBSERVE_STATS) {
+ 		return 0;
+ 	}
++	if (priv == PRIV_GLOBAL_PROC_INFO) {
++		char pname[17] = {};
++		proc_selfname(pname, sizeof(pname));
++		if (!strcmp(pname, "bluetoothd") || !strcmp(pname, "audiomxd")) {
++			return 0;
++		}
++	}
+ 
+@@ -134,6 +151,24 @@
+ 	 */
+ 	error = EPERM;
+ out:
++	if (error != 0) {
++		static int bt_log = -1;
++		if (bt_log < 0) {
++			uint32_t v = 0;
++			bt_log = PE_parse_boot_argn("tb371-bt-log", &v, sizeof(v)) ? (int)v : 0;
++		}
++		if (bt_log >= 1) {
++			char pname[17] = {};
++			proc_selfname(pname, sizeof(pname));
++			if (!strcmp(pname, "bluetoothd") || !strcmp(pname, "audiomxd") ||
++			    !strcmp(pname, "mediaserverd") || !strcmp(pname, "wifid")) {
++				static unsigned denied_shown;
++				if (denied_shown++ < 48) {
++					printf("[tb371 priv] deny %s uid=%u priv=%d err=%d\n", pname, kauth_cred_getuid(cred), priv, error);
++				}
++			}
++		}
++	}
+ 	return error;
+ }
+ 
+diff -ruN a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c	2026-12-02 18:03:00.000000000 +0800
++++ b/bsd/kern/kern_exit.c	2026-12-02 18:03:00.000000000 +0800
+@@ -1502,6 +1502,19 @@
+ 	struct uthread *ut;
+ 	int error = 0;
+ 	bool proc_exiting = false;
++
++	/* j716f: opt-in exit trace for native Bluetooth/audio daemons (tb371-bt-log >= 1). */
++	if (!strcmp(p->p_comm, "bluetoothd") || !strcmp(p->p_comm, "BlueTool") || !strcmp(p->p_comm, "audiomxd")) {
++		uint32_t bt_log = 0;
++		if (PE_parse_boot_argn("tb371-bt-log", &bt_log, sizeof(bt_log)) && bt_log >= 1) {
++			const char *desc = exit_reason ? exit_reason_get_string_desc(exit_reason) : NULL;
++			printf("[bluetooth exit] %s[%d] rv=0x%x reason=%u/0x%llx %s\n",
++			    p->p_comm, proc_getpid(p), rv,
++			    exit_reason ? exit_reason->osr_namespace : 0,
++			    exit_reason ? exit_reason->osr_code : 0ULL,
++			    desc ? desc : "-");
++		}
++	}
+ 
+ #if DEVELOPMENT || DEBUG
+ 	/*
+diff -ruN a/bsd/skywalk/nexus/nexus.c b/bsd/skywalk/nexus/nexus.c
+--- a/bsd/skywalk/nexus/nexus.c	2026-12-02 18:03:00.000000000 +0800
++++ b/bsd/skywalk/nexus/nexus.c	2026-12-02 18:03:00.000000000 +0800
+@@ -1516,6 +1516,19 @@
+ 	nxprov = nxprov_create_common(nxctl, nxdom_prov, reg, NULL, err);
+ 	SK_UNLOCK();
+ done:
++	if (p != NULL && (!strcmp(sk_proc_name_address(p), "bluetoothd") || !strcmp(sk_proc_name_address(p), "audiomxd"))) {
++		static int bt_log = -1;
++		if (bt_log < 0) {
++			uint32_t v = 0;
++			bt_log = PE_parse_boot_argn("tb371-bt-log", &v, sizeof(v)) ? (int)v : 0;
++		}
++		if (bt_log >= 1) {
++			static unsigned shown;
++			if (shown++ < 32) {
++				printf("[tb371 sk] nxprov_create %s(%d) type=%d err=%d\n", sk_proc_name_address(p), sk_proc_pid(p), nxp->nxp_type, *err);
++			}
++		}
++	}
+ 	return nxprov;
+ }
+ 
+diff -ruN a/bsd/skywalk/channel/channel.c b/bsd/skywalk/channel/channel.c
+--- a/bsd/skywalk/channel/channel.c	2026-12-02 18:03:00.000000000 +0800
++++ b/bsd/skywalk/channel/channel.c	2026-12-02 18:03:00.000000000 +0800
+@@ -1679,6 +1679,19 @@
+ done:
+ 
+ #if SK_LOG
++	if (p != NULL && (!strcmp(sk_proc_name_address(p), "bluetoothd") || !strcmp(sk_proc_name_address(p), "audiomxd"))) {
++		static int bt_log = -1;
++		if (bt_log < 0) {
++			uint32_t v = 0;
++			bt_log = PE_parse_boot_argn("tb371-bt-log", &v, sizeof(v)) ? (int)v : 0;
++		}
++		if (bt_log >= 1) {
++			static unsigned shown;
++			if (shown++ < 48) {
++				printf("[tb371 sk] ch_open %s(%d) port=%d mode=0x%x err=%d\n", sk_proc_name_address(p), sk_proc_pid(p), (int)port, mode, *err);
++			}
++		}
++	}
+ 	if (__improbable(sk_verbose != 0)) {
+ 		ch_open_log2(p, port, ring, mode, CHMODE_BITS, *err);
+ 	}
+diff -ruN a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
+--- a/bsd/kern/ubc_subr.c	2026-12-02 18:03:00.000000000 +0800
++++ b/bsd/kern/ubc_subr.c	2026-12-02 18:03:00.000000000 +0800
+@@ -79,6 +79,7 @@
+ #include <security/mac_framework.h>
+ #include <stdbool.h>
+ #include <stdatomic.h>
+ #include <libkern/amfi/amfi.h>
++#include <pexpert/pexpert.h>
+ 
+ /* XXX These should be in a BSD accessible Mach header, but aren't. */
+@@ -6225,10 +6226,26 @@
+ 		if (memcmp(at, f->original, f->length) != 0) {
+ 			continue;
+ 		}
++		char pname[17] = {};
++		proc_selfname(pname, sizeof(pname));
++		if (!strcmp(f->name, "BTAudioHALPlugin")) {
++			if ((f->offset & 0xfff) <= 0xfc0) {
++				const uint32_t *ins = (const uint32_t *)at;
++				printf("text-fixup: BTAudioHALPlugin+0x%llx words: %08x %08x %08x %08x %08x %08x %08x %08x\n",
++				    f->offset, ins[0], ins[1], ins[2], ins[3], ins[4], ins[5], ins[6], ins[7]);
++				printf("text-fixup: BTAudioHALPlugin+0x%llx +20:   %08x %08x %08x %08x %08x %08x %08x %08x\n",
++				    f->offset, ins[8], ins[9], ins[10], ins[11], ins[12], ins[13], ins[14], ins[15]);
++			}
++			uint32_t skip_bt = 0;
++			if (PE_parse_boot_argn("tb371-skip-bt-fixup", &skip_bt, sizeof(skip_bt)) && skip_bt == 1) {
++				printf("text-fixup: %s+0x%llx SKIPPED in %s (tb371-skip-bt-fixup=1)\n", f->name, f->offset, pname);
++				continue;
++			}
++		}
+ 		memcpy(at, f->replacement, f->length);
+ 		written++;
+ 		if (os_atomic_inc(&cs_text_fixup_applied, relaxed) <= 16) {
+-			printf("text-fixup: %s+0x%llx (%u bytes) applied\n", f->name, f->offset, f->length);
++			printf("text-fixup: %s+0x%llx (%u bytes) applied in %s\n", f->name, f->offset, f->length, pname);
+ 		}
+ 	}
+ 	return written;

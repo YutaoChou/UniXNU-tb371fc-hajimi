@@ -1,0 +1,52 @@
+name: TB371FC CoreAudio HAL Plugin (iPadOS 17.7.11)
+
+# Builds and ad-hoc signs ShengAudio.driver (arm64-apple-ios17.0, 4 KiB pages)
+# and records its CDHash in trust.json for the owner trust cache.
+# Contains zero OEM firmware and zero device secrets.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/j716f-audio-hal.yml"
+      - "hal/**"
+      - "package/audio/ShengAudioAbi.h"
+      - "scripts/build-tb371-audio-hal.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: j716f-audio-hal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-audio-hal:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - name: Checkout device repo
+        uses: actions/checkout@v4
+
+      - name: Select Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and ad-hoc sign ShengAudio.driver
+        run: |
+          mkdir -p dist
+          python3 scripts/build-tb371-audio-hal.py dist
+          ls -la dist/ShengAudio.driver
+          cat dist/trust.json
+          file dist/ShengAudio.driver/ShengAudio
+          codesign -dvvv dist/ShengAudio.driver
+
+      - name: Upload tb371-audio-hal artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb371-audio-hal
+          path: dist
+          if-no-files-found: error
+          retention-days: 14

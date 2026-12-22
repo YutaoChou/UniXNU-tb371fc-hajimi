@@ -529,6 +529,18 @@ def find_c_record() -> dict | None:
     return None
 
 
+def find_bsd_record() -> dict | None:
+    base = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
+    for rel in (
+        'bsd/DEVELOPMENT/kern_exec.o.json',
+        'bsd/DEVELOPMENT/bsd_init.o.json',
+    ):
+        cand = base / rel
+        if cand.is_file():
+            return json.loads(cand.read_text(encoding='utf-8').strip().rstrip(','))
+    return None
+
+
 def compile_c_from_record(
     c_record: dict | None,
     cxx_record: dict,
@@ -650,6 +662,8 @@ def main() -> None:
     require(record_path.is_file(), f'missing XNU compile record: {record_path}')
     record = json.loads(record_path.read_text(encoding='utf-8').strip().rstrip(','))
     c_record = find_c_record()
+    bsd_record = find_bsd_record()
+    require(bsd_record is not None, 'missing BSD C compile record (kern_exec.o.json)')
 
     legacy_src = ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp'
     presenter_src = ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp'
@@ -713,6 +727,38 @@ def main() -> None:
     smmu_srcs = sorted(smmu_dir.glob('ArmSmmu4K*.c'))
     usb_dir = ROOT / 'kits/j716f/usb'
     usb_cdc_src = usb_dir / 'J716fUsbDebugCdc.cpp'
+    wifi_dir = ROOT / 'kits/j716f/wifi'
+    wifi_probe_src = wifi_dir / 'Tb371fcWifiProbe.cpp'
+    audio_dir = ROOT / 'kits/j716f/audio'
+    audio_c_names = (
+        'FatVolume.c',
+        'GeniI2c.c',
+        'QcomGlink.c',
+        'QcomMdt.c',
+        'QcomQmp.c',
+        'QcomQrtr.c',
+        'QcomSmem.c',
+        'QcomSmp2p.c',
+        'ShengApr.c',
+        'ShengQrtr.c',
+    )
+    audio_c_srcs = [audio_dir / n for n in audio_c_names]
+    audio_fw_src = audio_dir / 'Tb371fcAdspFirmware.c'
+    audio_pa_src = audio_dir / 'Tb371fcSmartPA.cpp'
+    audio_adsp_src = audio_dir / 'Tb371fcAdspProbe.cpp'
+    audio_pcm_src = audio_dir / 'Tb371fcAudio.cpp'
+    audio_service_src = audio_dir / 'ShengAudioService.cpp'
+    bt_dir = ROOT / 'kits/j716f/bluetooth'
+    bt_qca_dir = bt_dir / 'qca'
+    bt_c_srcs = [
+        bt_qca_dir / 'src/qbt_core.c',
+        bt_qca_dir / 'src/qbt_geni.c',
+        bt_qca_dir / 'src/qbt_linux.c',
+        bt_qca_dir / 'src/qbt_transport.c',
+        bt_qca_dir / 'linux/btqca.c',
+        bt_dir / 'Tb371fcBtFirmware.c',
+    ]
+    bt_probe_src = bt_dir / 'Tb371fcBtProbe.cpp'
 
     for src in (
         legacy_src,
@@ -747,6 +793,15 @@ def main() -> None:
         *adreno_fw_srcs,
         *smmu_srcs,
         usb_cdc_src,
+        wifi_probe_src,
+        *audio_c_srcs,
+        audio_fw_src,
+        audio_pa_src,
+        audio_adsp_src,
+        audio_pcm_src,
+        audio_service_src,
+        *bt_c_srcs,
+        bt_probe_src,
     ):
         require(src.is_file(), f'missing source: {src}')
 
@@ -950,6 +1005,15 @@ def main() -> None:
     adreno_fw_objs = [OUT / f'{s.stem}.o' for s in adreno_fw_srcs]
     smmu_objs = [OUT / f'{s.stem}.o' for s in smmu_srcs]
     usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
+    wifi_probe_obj = OUT / 'Tb371fcWifiProbe.o'
+    audio_c_objs = [OUT / f'{s.stem}.o' for s in audio_c_srcs]
+    audio_fw_obj = OUT / 'Tb371fcAdspFirmware.o'
+    audio_pa_obj = OUT / 'Tb371fcSmartPA.o'
+    audio_adsp_obj = OUT / 'Tb371fcAdspProbe.o'
+    audio_pcm_obj = OUT / 'Tb371fcAudio.o'
+    audio_service_late = OUT / 'ShengAudioService.late.o'
+    bt_c_objs = [OUT / f'{s.stem}.o' for s in bt_c_srcs]
+    bt_probe_obj = OUT / 'Tb371fcBtProbe.o'
 
     # Optional local-only GMU & SQE firmware embedding (never required for public/CI builds).
     gmu_fw_path: Path | None = None
@@ -1095,7 +1159,7 @@ def main() -> None:
         clang,
         battery_src,
         battery_late,
-        ['-I', str(power_dir)],
+        ['-I', str(power_dir), '-I', str(audio_dir)],
         allow_warnings=False,
     )
     compile_cxx_from_record(
@@ -1234,6 +1298,55 @@ def main() -> None:
         ['-I', str(usb_dir), '-I', str(input_dir)],
         allow_warnings=False,
     )
+    compile_cxx_from_record(
+        record,
+        wifi_probe_src,
+        wifi_probe_obj,
+        ['-I', str(wifi_dir), '-I', str(input_dir)],
+        allow_warnings=False,
+    )
+    audio_c_flags = ['-mgeneral-regs-only', '-I', str(audio_dir), '-I', str(input_dir)]
+    for ac_src, ac_obj in zip(audio_c_srcs, audio_c_objs):
+        compile_c_from_record(c_record, record, ac_src, ac_obj, audio_c_flags, allow_warnings=False)
+    compile_c_from_record(
+        bsd_record,
+        record,
+        audio_fw_src,
+        audio_fw_obj,
+        ['-mgeneral-regs-only', '-I', str(audio_dir)],
+        allow_warnings=False,
+    )
+    audio_cxx_flags = ['-I', str(audio_dir), '-I', str(input_dir), '-Wno-missing-designated-field-initializers']
+    compile_cxx_from_record(record, audio_pa_src, audio_pa_obj, audio_cxx_flags, allow_warnings=False)
+    compile_cxx_from_record(record, audio_adsp_src, audio_adsp_obj, audio_cxx_flags, allow_warnings=False)
+    compile_cxx_from_record(record, audio_pcm_src, audio_pcm_obj, audio_cxx_flags, allow_warnings=False)
+    compile_late_from_record(
+        record,
+        clang,
+        audio_service_src,
+        audio_service_late,
+        ['-I', str(audio_dir)],
+        allow_warnings=False,
+    )
+    bt_c_flags = [
+        '-mgeneral-regs-only',
+        '-Wno-sign-compare',
+        '-I', str(bt_dir),
+        '-I', str(audio_dir),
+        '-I', str(bt_qca_dir / 'include'),
+        '-I', str(bt_qca_dir / 'src'),
+        '-I', str(bt_qca_dir / 'shim'),
+        '-I', str(bt_qca_dir / 'linux'),
+    ]
+    for bc_src, bc_obj in zip(bt_c_srcs, bt_c_objs):
+        compile_c_from_record(bsd_record, record, bc_src, bc_obj, bt_c_flags, allow_warnings=True)
+    compile_cxx_from_record(
+        record,
+        bt_probe_src,
+        bt_probe_obj,
+        ['-I', str(bt_dir), '-I', str(input_dir), '-I', str(bt_qca_dir / 'include')],
+        allow_warnings=False,
+    )
 
     # 7. Archive libNativeLegacyDisplay.late.a and write build-report.json
     archive = OUT / 'libNativeLegacyDisplay.late.a'
@@ -1245,6 +1358,7 @@ def main() -> None:
         hid_late,
         battery_late,
         adreno_accel_late,
+        audio_service_late,
         bindings_obj,
         board_display_obj,
         board_keystore_obj,
@@ -1275,6 +1389,14 @@ def main() -> None:
         *adreno_fw_objs,
         *smmu_objs,
         usb_cdc_obj,
+        wifi_probe_obj,
+        *audio_c_objs,
+        audio_fw_obj,
+        audio_pa_obj,
+        audio_adsp_obj,
+        audio_pcm_obj,
+        *bt_c_objs,
+        bt_probe_obj,
     ]
     run([ar, 'rcs', archive, *members])
 
@@ -1313,6 +1435,15 @@ def main() -> None:
         *adreno_fw_srcs,
         *smmu_srcs,
         usb_cdc_src,
+        wifi_probe_src,
+        *audio_c_srcs,
+        audio_fw_src,
+        audio_pa_src,
+        audio_adsp_src,
+        audio_pcm_src,
+        audio_service_src,
+        *bt_c_srcs,
+        bt_probe_src,
     ]
     def rel_key(p: Path) -> str:
         return os.path.relpath(p, ROOT)

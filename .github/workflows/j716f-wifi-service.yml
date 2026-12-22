@@ -1,0 +1,180 @@
+name: J716F Wi-Fi Supplicant Service (iPadOS 17.7.11)
+
+# Builds and ad-hoc signs unixnu-wpa_supplicant (arm64-apple-ios17.0, 4 KiB pages)
+# and merges org.unixnu.wifi.supplicant into the 21H461 launchd.plist cache with
+# a detached signature via scripts/j716f-wifi-service.py.
+# Contains zero OEM firmware and zero device secrets.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/j716f-wifi-service.yml"
+      - "scripts/j716f-wifi-service.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: j716f-wifi-service-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-wifi-service:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - name: Checkout device repo
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Checkout UniXNU core (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: e7bddb9a7eecdcf81f36da9fa38bd9d4d3f155c2
+          path: UniXNU
+
+      - name: Checkout Ath12kWifi
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/Ath12kWifi
+          ref: main
+          path: Ath12kWifi
+
+      - name: Select Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Extract System/Library/xpc/launchd.plist from 21H461 OS DMG
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import plistlib
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import tomllib
+          import zipfile
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("UniXNU/scripts").resolve()))
+          from unixnu.ipsw import RangeFile
+
+          prof = tomllib.loads(Path("UniXNU/profiles/os/ipados-17.7.11-21H461/profile.toml").read_text())
+          url = prof["ipsw"]["url"]
+          dmg_name = "044-76040-038.dmg"
+          expected_sha = prof["ipsw"]["sha256"][dmg_name]
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          dmg_path = temp / dmg_name
+          mnt_base = temp / "os-mnt"
+          mnt_base.mkdir(parents=True, exist_ok=True)
+          os_root = temp / "os-root"
+          dst_plist = os_root / "System/Library/xpc/launchd.plist"
+          dst_plist.parent.mkdir(parents=True, exist_ok=True)
+
+          print(f"Downloading {dmg_name} via parallel HTTP range requests...")
+          rf = RangeFile(url)
+          with zipfile.ZipFile(rf) as zf:
+              info = zf.getinfo(dmg_name)
+              digest = hashlib.sha256()
+              done = 0
+              with zf.open(dmg_name) as src, dmg_path.open("wb") as dst:
+                  with rf.prefetch(rf.tell(), info.compress_size, 64):
+                      while chunk := src.read(8 << 20):
+                          dst.write(chunk)
+                          digest.update(chunk)
+                          done += len(chunk)
+          actual_sha = digest.hexdigest()
+          print(f"Extracted {dmg_name}: {done} bytes, sha256={actual_sha}")
+          if actual_sha != expected_sha:
+              raise SystemExit(f"SHA256 mismatch: expected {expected_sha}, got {actual_sha}")
+
+          attach = subprocess.run(
+              ["hdiutil", "attach", "-readonly", "-nobrowse", "-noverify",
+               "-mountrandom", str(mnt_base), "-plist", str(dmg_path)],
+              check=True, capture_output=True
+          )
+          parsed = plistlib.loads(attach.stdout)
+          entities = parsed.get("system-entities", [])
+          print("Attached entities:", entities)
+          whole_disks = []
+          mount_points = []
+          for ent in entities:
+              dev = ent.get("dev-entry", "")
+              if re.fullmatch(r"/dev/disk\d+", dev):
+                  whole_disks.append(dev)
+              mp = ent.get("mount-point")
+              if mp:
+                  mount_points.append(Path(mp))
+          try:
+              found = None
+              for mp in mount_points:
+                  candidate = mp / "System/Library/xpc/launchd.plist"
+                  if candidate.is_file():
+                      found = candidate
+                      break
+              if not found:
+                  raise SystemExit(f"System/Library/xpc/launchd.plist not found under {mount_points}")
+              shutil.copy2(found, dst_plist)
+              print(f"Copied {found} -> {dst_plist} ({dst_plist.stat().st_size} bytes)")
+          finally:
+              for target in (*mount_points, *whole_disks):
+                  subprocess.run(["hdiutil", "detach", "-force", str(target)], check=False)
+              dmg_path.unlink(missing_ok=True)
+          PY
+
+      - name: Fetch locked Ath12kWifi and wpa_supplicant sources
+        working-directory: Ath12kWifi
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          lock = json.loads(Path("tools/source-lock.json").read_text())["freebsd"]
+          d = Path("deps/freebsd")
+          d.mkdir(parents=True, exist_ok=True)
+          paths = [p.strip("/") for p in lock["paths"]]
+          subprocess.run(["git", "-C", str(d), "init", "-q"], check=True)
+          subprocess.run(["git", "-C", str(d), "remote", "add", "origin", lock["url"]], check=True)
+          subprocess.run(["git", "-C", str(d), "sparse-checkout", "init", "--cone"], check=True)
+          subprocess.run(["git", "-C", str(d), "sparse-checkout", "set", *paths], check=True)
+          subprocess.run(["git", "-C", str(d), "fetch", "--depth=1", "--filter=blob:none", "origin", lock["commit"]], check=True)
+          subprocess.run(["git", "-C", str(d), "checkout", "--detach", "FETCH_HEAD"], check=True)
+          PY
+          python3 tools/fetch-sources.py
+
+      - name: Build and sign TB371FC Wi-Fi supplicant service
+        env:
+          TB371_ATH12K_WIFI_DIR: ${{ github.workspace }}/Ath12kWifi
+          UNIXNU_DIR: ${{ github.workspace }}/UniXNU
+        run: |
+          python3 device/scripts/j716f-wifi-service.py \
+            --os-root "$RUNNER_TEMP/os-root" \
+            --out "$RUNNER_TEMP/tb371-wifi-service"
+          ls -la "$RUNNER_TEMP/tb371-wifi-service/wifi-bin" \
+                 "$RUNNER_TEMP/tb371-wifi-service/etc/wifi" \
+                 "$RUNNER_TEMP/tb371-wifi-service/xpc"
+          file "$RUNNER_TEMP/tb371-wifi-service/wifi-bin/unixnu-wpa_supplicant"
+          codesign --verify --strict "$RUNNER_TEMP/tb371-wifi-service/wifi-bin/unixnu-wpa_supplicant"
+          codesign --verify --strict --detached "$RUNNER_TEMP/tb371-wifi-service/xpc/launchd.plist.sig" \
+            "$RUNNER_TEMP/tb371-wifi-service/xpc/launchd.plist"
+          cat "$RUNNER_TEMP/tb371-wifi-service/report.json"
+
+      - name: Upload TB371FC Wi-Fi service artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb371-wifi-service
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/tb371-wifi-service/wifi-bin/unixnu-wpa_supplicant
+            ${{ runner.temp }}/tb371-wifi-service/etc/wifi/wpa_supplicant.conf
+            ${{ runner.temp }}/tb371-wifi-service/xpc/launchd.plist
+            ${{ runner.temp }}/tb371-wifi-service/xpc/launchd.plist.sig
+            ${{ runner.temp }}/tb371-wifi-service/report.json

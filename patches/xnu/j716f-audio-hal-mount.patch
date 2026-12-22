@@ -1,0 +1,29 @@
+diff -ruN a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c	2026-12-02 09:00:00.000000000 +0800
++++ b/bsd/kern/kern_exec.c	2026-12-02 09:00:00.000000000 +0800
+@@ -7211,6 +7211,8 @@
+ volatile int native_gpu_addon3_status = -1;
+ volatile int native_gpu_addon4_stage = 0;
+ volatile int native_gpu_addon4_status = -1;
++volatile int native_gpu_addon5_stage = 0;
++volatile int native_gpu_addon5_status = -1;
+ /* j716f: wifi-xpc/ files the addon install wrote this boot (see the Wi-Fi service mount below). */
+ static int tb371_wifi_xpc_written;
+ /* j716f: the install's last successfully written file this boot, for the full sync after the loop. */
+@@ -7737,6 +7739,16 @@
+ 			printf("tb371 wifi: launchd cache mount stage %d status %d\n", native_gpu_addon4_stage, native_gpu_addon4_status);
+ 		}
+ 	}
++	/* j716f: CoreAudio HAL server plug-in (ShengAudio.driver) union-mounted next to BuiltinAudioPlugin.driver when
++	 * tb371-audio-hal=1 is set. Without this HAL bundle coreaudiod never sees the ShengAudio IOKit service or its volume control. */
++	uint32_t audio_hal = 0;
++	if (PE_parse_boot_argn("tb371-audio-hal", &audio_hal, sizeof(audio_hal)) && (audio_hal & 1)) {
++		static const char audio_source[] = "/private/var/ngpu/audio", audio_point[] = "/System/Library/Audio/Plug-Ins/HAL";
++		native_gpu_addon_mount(p, scratch, 0xc00, audio_source, sizeof(audio_source), audio_point, sizeof(audio_point),
++		    "/System/Library/Audio/Plug-Ins/HAL/BuiltinAudioPlugin.driver",
++		    "/System/Library/Audio/Plug-Ins/HAL/ShengAudio.driver/Info.plist", &native_gpu_addon5_stage, &native_gpu_addon5_status);
++		printf("tb371 audio: HAL mount stage %d status %d\n", native_gpu_addon5_stage, native_gpu_addon5_status);
++	}
+ 	native_cryptex_os_view(p, scratch);
+ 	native_gestalt_cache_drop(p, scratch);
+ 	native_ls_store_drop(p, scratch);

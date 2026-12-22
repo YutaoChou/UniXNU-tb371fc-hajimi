@@ -107,4 +107,132 @@ static inline uint16_t battery_u16(const uint8_t *bytes) {
     return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
 }
 
+// ============================================================================
+// Lenovo Xiaoxin Pad Pro 12.7 (2023, TB371FC / spinel, SM8250-AC)
+// Verified against TB371FC stock DTB/DTBO (dtbo_2 fragment@74: qupv3_se3_i2c@98c000,
+// mitsumi,mm8013c06 @ 0x55; PM8150B qpnp,fg disabled, qcom,qpnp-smb5 ok),
+// mainline drivers/power/supply/mm8013.c, gcc-sm8250.c, and pinctrl-sm8250.c.
+// ============================================================================
+
+#define TB371_BAT_GCC_BASE          0x00100000ULL
+#define TB371_BAT_GCC_SIZE          0x00060000u
+#define TB371_BAT_SE3_BASE          0x0098C000ULL /* qupv3_se3_i2c (wrapper 0 SE3) */
+#define TB371_BAT_SE3_SIZE          0x00004000u
+#define TB371_BAT_TLMM_NORTH_BASE   0x0F900000ULL /* NORTH tile: GPIO 119/120 */
+#define TB371_BAT_TLMM_NORTH_SIZE   0x00080000u
+#define TB371_BAT_GPIO_STRIDE       0x00001000u
+
+#define TB371_BAT_GPIO_SDA          119u /* NORTH, func 1 (qup3) */
+#define TB371_BAT_GPIO_SCL          120u /* NORTH, func 1 (qup3) */
+#define TB371_BAT_FUNC_QUP3         1u
+
+/* Shared GCC_APCS_CLOCK_BRANCH_ENA_VOTE_1 (0x52008): preserve PCIe0 (0..5) and BT SE6 (16)! */
+#define TB371_BAT_GCC_VOTE          0x52008u
+#define TB371_BAT_GCC_VOTE_WRAP0    ((1u << 6) | (1u << 7) | (1u << 8) | (1u << 9))
+#define TB371_BAT_GCC_VOTE_S3       (1u << 13)
+#define TB371_BAT_GCC_VOTE_ALL      (TB371_BAT_GCC_VOTE_WRAP0 | TB371_BAT_GCC_VOTE_S3)
+#define TB371_BAT_CBCR_M_AHB        0x17004u
+#define TB371_BAT_CBCR_S_AHB        0x17008u
+#define TB371_BAT_CBCR_CORE         0x23000u
+#define TB371_BAT_CBCR_CORE_2X      0x23008u
+#define TB371_BAT_CBCR_S3           0x1739cu
+#define TB371_BAT_RCG_S3_CMD        0x173a0u
+#define TB371_BAT_RCG_S3_CFG        0x173a4u
+#define TB371_BAT_RCG_S3_DFS_CTRL   0x173b4u
+#define TB371_BAT_RCG_S3_PERF0      0x173bcu
+#define TB371_BAT_RCG_UPDATE        (1u << 0)
+#define TB371_BAT_RCG_ROOT_EN       (1u << 1)
+#define TB371_BAT_RCG_ROOT_OFF      (1u << 31)
+#define TB371_BAT_RCG_CFG_CXO19M    0x00100001u
+
+/* GENI SE3 takeover/init registers (mainline include/linux/soc/qcom/geni-se.h). */
+#define TB371_BAT_SE_FORCE_DEFAULT  0x020u
+#define TB371_BAT_SE_OUTPUT_CTRL    0x024u
+#define TB371_BAT_SE_CGC_CTRL       0x028u
+#define TB371_BAT_SE_GENI_STATUS    0x040u
+#define TB371_BAT_SE_CLK_SEL        0x07cu
+#define TB371_BAT_SE_DFS_IF_CFG     0x080u
+#define TB371_BAT_SE_S_CMD_CTRL     0x634u
+#define TB371_BAT_SE_S_IRQ_CLEAR    0x648u
+#define TB371_BAT_SE_RX_WATERMARK   0x810u
+#define TB371_BAT_SE_RX_RFR_WM      0x814u
+#define TB371_BAT_SE_IOS            0x908u
+#define TB371_BAT_SE_M_GP_LENGTH    0x910u
+#define TB371_BAT_SE_DMA_TX_IRQ_CLR 0xc44u
+#define TB371_BAT_SE_DMA_RX_IRQ_CLR 0xd44u
+#define TB371_BAT_SE_GSI_EVENT_EN   0xe18u
+#define TB371_BAT_SE_DMA_GEN_CFG    0xe30u
+#define TB371_BAT_SE_DMA_IF_STATUS  0xe40u
+#define TB371_BAT_SE_DMA_TX_FSM_RST 0xc58u
+#define TB371_BAT_SE_DMA_RX_FSM_RST 0xd58u
+
+/* GENI I2C 100 kHz timing at 19.2 MHz CXO (i2c-qcom-geni.c: {7, 10, 12, 26}). */
+#define TB371_BAT_SE_CLK_DIV        7u
+#define TB371_BAT_SE_T_HIGH         10u
+#define TB371_BAT_SE_T_LOW          12u
+#define TB371_BAT_SE_T_CYCLE        26u
+
+/* Mitsumi MM8013C06 I2C fuel gauge (7-bit address 0x55, 16-bit little-endian registers). */
+#define MM8013_I2C_ADDR             0x55u
+#define MM8013_REG_TEMP             0x06u /* 0.1 K (deci-Kelvin) */
+#define MM8013_REG_VOLT             0x08u /* mV */
+#define MM8013_REG_FLAGS            0x0au /* status flags bitmask */
+#define MM8013_REG_REM_CAP          0x0cu /* nominal/remaining charge capacity, mAh */
+#define MM8013_REG_FULL_CAP         0x0eu /* full charge capacity, mAh */
+#define MM8013_REG_AVG_CURR         0x14u /* signed 16-bit mA (+ charging, - discharging) */
+#define MM8013_REG_TTE              0x16u /* average time to empty, minutes (0xFFFF unknown) */
+#define MM8013_REG_TTF              0x18u /* average time to full, minutes (0xFFFF unknown) */
+#define MM8013_REG_CYCLES           0x2au /* cycle count */
+#define MM8013_REG_SOC              0x2cu /* state of charge, 0..100 % */
+#define MM8013_REG_DESIGN_CAP       0x3cu /* design capacity, mAh (~10200 on TB371FC) */
+
+#define MM8013_FLAG_DSG             (1u << 0)
+#define MM8013_FLAG_CHG             (1u << 8)
+#define MM8013_FLAG_FC              (1u << 9)
+#define MM8013_FLAG_CHG_INH         (1u << 11)
+
+#define BAT_TB371_DESIGN_MAH        10200u
+
+static inline uint16_t mm8013_u16_le(uint32_t geni_rx) {
+    return (uint16_t)(geni_rx & 0xFFFFu);
+}
+
+static inline unsigned mm8013_soc_percent(uint16_t raw) {
+    return raw > 100u ? 100u : (unsigned)raw;
+}
+
+static inline int mm8013_temp_centic(uint16_t raw_dk) {
+    return ((int)raw_dk - 2731) * 10;
+}
+
+static inline int mm8013_temp_valid(uint16_t raw_dk) {
+    if (!raw_dk) return 0;
+    const int cc = mm8013_temp_centic(raw_dk);
+    return cc >= -4000 && cc <= 9000;
+}
+
+static inline int mm8013_current_ma(uint16_t raw) {
+    return (int)(int16_t)raw;
+}
+
+static inline int mm8013_sample_sane(uint16_t soc_raw, uint16_t voltage_mv) {
+    return soc_raw <= 100u && voltage_mv >= 2500u && voltage_mv <= 5000u;
+}
+
+static inline int mm8013_is_charging(uint16_t flags, int smb_ok, unsigned smb_stage, int external) {
+    const int fg_chg = ((flags & MM8013_FLAG_CHG) != 0u) && ((flags & MM8013_FLAG_DSG) == 0u);
+    if (smb_ok) {
+        return external && (battery_charging(smb_stage) || fg_chg);
+    }
+    return fg_chg;
+}
+
+static inline int mm8013_is_full(uint16_t flags, unsigned percent, int smb_ok, unsigned smb_stage, int external) {
+    const int fg_fc = (flags & MM8013_FLAG_FC) != 0u;
+    if (smb_ok) {
+        return external && (smb_stage == BAT_SMB_STAGE_TERMINATE || fg_fc || percent >= 100u);
+    }
+    return fg_fc || (percent >= 100u && !(flags & MM8013_FLAG_DSG));
+}
+
 #endif // J716F_BATTERY_BOARD_H

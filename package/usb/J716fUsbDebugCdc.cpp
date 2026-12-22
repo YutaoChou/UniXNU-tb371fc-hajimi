@@ -71,6 +71,19 @@ extern void j716f_buttons_inject_mask(uint32_t mask) __attribute__((weak_import)
 extern void tb371fc_touch_snapshot(char *buf, size_t cap) __attribute__((weak_import));
 extern bool tb371fc_touch_set_cal(uint32_t xmin, uint32_t xmax, uint32_t ymin, uint32_t ymax,
                                   int swap_xy, int flip_x, int flip_y) __attribute__((weak_import));
+extern void tb371fc_wifi_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern bool tb371fc_wifi_request_mode(uint32_t mode) __attribute__((weak_import));
+extern void j716f_wifi_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern void j716f_wifi_log(char *buf, size_t cap) __attribute__((weak_import));
+extern volatile uint32_t tb371_wifi_stats[28] __attribute__((weak_import));
+extern void tb371fc_smartpa_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern void tb371fc_smartpa_dump(char *buf, size_t cap) __attribute__((weak_import));
+extern bool tb371fc_smartpa_rw(uint8_t addr, uint8_t reg, bool write, uint16_t val, uint16_t *out) __attribute__((weak_import));
+extern void tb371fc_adsp_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern bool tb371fc_adsp_trigger_start(void) __attribute__((weak_import));
+extern void tb371fc_audio_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern void tb371fc_audio_trigger_tone(unsigned ms) __attribute__((weak_import));
+extern void tb371fc_bt_snapshot(char *buf, size_t cap) __attribute__((weak_import));
 
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_events = 0;
@@ -745,9 +758,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-J716F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime cpufreq battery gpu smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime cpufreq battery gpu wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status cpufreq battery gpu smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status cpufreq battery gpu wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint32_t cpus = &armcpu_smp_running ? armcpu_smp_running : 0u;
         const uint32_t edge = &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0u;
@@ -851,8 +864,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(buf);
         }
     } else if (strEq(raw, "bootargs")) {
-        snprintf(buf, sizeof(buf), "[usb] bootargs=%s\r\n", PE_boot_args());
-        s.reply.writeStr(buf);
+        s.reply.writeStr("[usb] bootargs=");
+        s.reply.writeStr(PE_boot_args());
+        s.reply.writeStr("\r\n");
     } else if (strEq(raw, "display")) {
         PE_Video v = {};
         (void)PE_current_console(&v);
@@ -971,6 +985,155 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         s.pendingRebootAction = action;
         IOLog("[J716F usb] %s\n", buf);
         s.reply.writeStr(buf);
+    } else if (strEq(raw, "wifi") || strEq(raw, "wifi.status")) {
+        if (&j716f_wifi_snapshot && &tb371_wifi_stats && tb371_wifi_stats[0] != 0u) {
+            static char wbuf[24576];
+            wbuf[0] = '\0';
+            j716f_wifi_snapshot(wbuf, sizeof(wbuf));
+            s.reply.writeStr(wbuf);
+        } else if (&tb371fc_wifi_snapshot) {
+            char wbuf[1024];
+            tb371fc_wifi_snapshot(wbuf, sizeof(wbuf));
+            s.reply.writeStr(wbuf);
+        } else {
+            s.reply.writeStr("[usb] WIFI: unavailable\r\n");
+        }
+    } else if (strEq(raw, "wifi.log")) {
+        if (&j716f_wifi_log) {
+            static char wlbuf[65536];
+            wlbuf[0] = '\0';
+            j716f_wifi_log(wlbuf, sizeof(wlbuf));
+            s.reply.writeStr(wlbuf);
+        } else {
+            s.reply.writeStr("[usb] WIFILOG: unavailable\r\n");
+        }
+    } else if (strEq(raw, "wifi.probe") || strStarts(raw, "wifi.probe ")) {
+        uint32_t mode = 5u;
+        if (strStarts(raw, "wifi.probe ")) {
+            const char *p = raw + 11;
+            bool ok1 = false;
+            const uint32_t parsed = parseUint(p, &ok1);
+            if (ok1) mode = parsed;
+        }
+        if (!&tb371fc_wifi_request_mode) {
+            s.reply.writeStr("[usb] WIFI: probe unavailable\r\n");
+        } else if (mode < 1u || mode > 5u) {
+            s.reply.writeStr("[usb] usage: wifi.probe [1..5]\r\n");
+        } else {
+            const bool ok = tb371fc_wifi_request_mode(mode);
+            snprintf(buf, sizeof(buf), "[usb] WIFI: probe mode=%u %s\r\n",
+                     mode, ok ? "started" : "busy");
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "adsp") || strEq(raw, "adsp.status")) {
+        if (&tb371fc_adsp_snapshot) {
+            char abuf[512];
+            abuf[0] = '\0';
+            tb371fc_adsp_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr("[usb] ");
+            s.reply.writeStr(abuf);
+            s.reply.writeStr("\r\n");
+        } else {
+            s.reply.writeStr("[usb] ADSP: unavailable\r\n");
+        }
+    } else if (strEq(raw, "adsp.start")) {
+        if (&tb371fc_adsp_trigger_start) {
+            const bool ok = tb371fc_adsp_trigger_start();
+            s.reply.writeStr(ok ? "[usb] ADSP: start triggered\r\n" : "[usb] ADSP: already started or not surveyed\r\n");
+        } else {
+            s.reply.writeStr("[usb] ADSP: start unavailable\r\n");
+        }
+    } else if (strEq(raw, "audio") || strEq(raw, "audio.status")) {
+        if (&tb371fc_smartpa_snapshot) {
+            char pbuf[512];
+            pbuf[0] = '\0';
+            tb371fc_smartpa_snapshot(pbuf, sizeof(pbuf));
+            s.reply.writeStr("[usb] ");
+            s.reply.writeStr(pbuf);
+            s.reply.writeStr("\r\n");
+        } else {
+            s.reply.writeStr("[usb] PA: unavailable\r\n");
+        }
+        if (&tb371fc_audio_snapshot) {
+            char abuf[512];
+            abuf[0] = '\0';
+            tb371fc_audio_snapshot(abuf, sizeof(abuf));
+            s.reply.writeStr("[usb] ");
+            s.reply.writeStr(abuf);
+            s.reply.writeStr("\r\n");
+        } else {
+            s.reply.writeStr("[usb] AUDIO: unavailable\r\n");
+        }
+    } else if (strEq(raw, "bt") || strEq(raw, "bt.status")) {
+        if (&tb371fc_bt_snapshot) {
+            char bbuf[1024];
+            bbuf[0] = '\0';
+            tb371fc_bt_snapshot(bbuf, sizeof(bbuf));
+            s.reply.writeStr("[usb] ");
+            s.reply.writeStr(bbuf);
+            s.reply.writeStr("\r\n");
+        } else {
+            s.reply.writeStr("[usb] BT: unavailable\r\n");
+        }
+    } else if (strEq(raw, "pa.dump")) {
+        if (&tb371fc_smartpa_dump) {
+            char dbuf[2048];
+            dbuf[0] = '\0';
+            tb371fc_smartpa_dump(dbuf, sizeof(dbuf));
+            s.reply.writeStr(dbuf);
+        } else {
+            s.reply.writeStr("[usb] PA: dump unavailable\r\n");
+        }
+    } else if (strStarts(raw, "pa.rw ")) {
+        auto parseHex = [](const char *&p, bool *ok) -> uint32_t {
+            while (*p == ' ' || *p == '\t') ++p;
+            if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+            uint32_t v = 0;
+            bool any = false;
+            while (*p) {
+                char c = *p;
+                uint32_t d = 0;
+                if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+                else if (c >= 'a' && c <= 'f') d = static_cast<uint32_t>(c - 'a' + 10);
+                else if (c >= 'A' && c <= 'F') d = static_cast<uint32_t>(c - 'A' + 10);
+                else break;
+                v = (v << 4) | d;
+                any = true;
+                ++p;
+            }
+            if (ok) *ok = any;
+            return v;
+        };
+        const char *p = raw + 6;
+        bool ok1 = false, ok2 = false, ok3 = false;
+        const uint32_t addr = parseHex(p, &ok1);
+        const uint32_t reg  = parseHex(p, &ok2);
+        const uint32_t val  = parseHex(p, &ok3);
+        if (!ok1 || !ok2 || !&tb371fc_smartpa_rw) {
+            s.reply.writeStr("[usb] usage: pa.rw <addr_hex> <reg_hex> [val_hex]\r\n");
+        } else {
+            uint16_t rb = 0;
+            const bool ok = tb371fc_smartpa_rw(static_cast<uint8_t>(addr), static_cast<uint8_t>(reg),
+                                               ok3, static_cast<uint16_t>(val), &rb);
+            snprintf(buf, sizeof(buf), "[usb] PA: %s 0x%02x[0x%02x] -> 0x%04x (%s)\r\n",
+                     ok3 ? "wr" : "rd", addr & 0xffu, reg & 0xffu, rb, ok ? "ok" : "err");
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "audio tone") || strStarts(raw, "audio tone ")) {
+        uint32_t ms = 1200u;
+        if (strStarts(raw, "audio tone ")) {
+            const char *p = raw + 11;
+            bool ok1 = false;
+            const uint32_t parsed = parseUint(p, &ok1);
+            if (ok1) ms = parsed;
+        }
+        if (&tb371fc_audio_trigger_tone) {
+            tb371fc_audio_trigger_tone(ms);
+            snprintf(buf, sizeof(buf), "[usb] AUDIO: triggered 440Hz tone (%ums)\r\n", ms);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] AUDIO: tone unavailable\r\n");
+        }
     } else if (strEq(raw, "touch.power") || strEq(raw, "button.power")) {
         const bool ok = startUsbPowerPulse();
         s.reply.writeStr(ok ? "[usb] BUTTON: power key pulse (80ms) started\r\n"

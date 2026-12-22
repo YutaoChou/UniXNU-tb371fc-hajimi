@@ -15,6 +15,7 @@ on:
     branches: [main]
     paths-ignore:
       - ".github/workflows/j716f-gpu-addon.yml"
+      - ".github/workflows/j716f-wifi-service.yml"
   workflow_dispatch:
     inputs:
       os:

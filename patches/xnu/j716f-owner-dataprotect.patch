@@ -1,0 +1,124 @@
+--- a/bsd/vfs/kpi_vfs.c
++++ b/bsd/vfs/kpi_vfs.c
+@@ -104,6 +104,7 @@
+ #include <sys/user.h>
+ #include <sys/lockf.h>
+ #include <sys/xattr.h>
++#include <pexpert/pexpert.h>
+ #include <sys/kdebug.h>
+ 
+ #include <kern/assert.h>
+@@ -3508,11 +3509,75 @@
+ 	vfs_context_t a_context;
+ };
+ #endif /* 0*/
++
++/*
++ * Emulate data-protection classes on an unencrypted writable APFS Data volume
++ * (MNT_CPROTECT clear) when owner-dataprotect=1 is set. Without this, APFS
++ * rejects open_dprotected_np(..., O_CREAT, class) via apfs_is_valid_class and
++ * drops class attributes read back by system daemons. Nothing is encrypted;
++ * the requested class is stored in an extended attribute and defaults to class D.
++ */
++#define NATIVE_DATAPROTECT_XATTR "com.unixnu.dataprotect-class"
++#define NATIVE_DATAPROTECT_CLASS_D 4
++
++static int
++native_dataprotect_emulated(vnode_t vp)
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		uint32_t value = 0;
++		enabled = PE_parse_boot_argn("owner-dataprotect", &value, sizeof(value)) && value == 1;
++	}
++	mount_t mp = vnode_mount(vp);
++	return enabled && mp != NULL && !(vfs_flags(mp) & MNT_CPROTECT) && !vfs_isrdonly(mp) &&
++	       (vnode_isreg(vp) || vnode_isdir(vp));
++}
++
++static void
++native_dataprotect_store(vnode_t vp, uint32_t dp_class, vfs_context_t ctx)
++{
++	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_WRITE);
++	if (uio == NULL) {
++		return;
++	}
++	uio_addiov(uio, CAST_USER_ADDR_T(&dp_class), sizeof(dp_class));
++	(void)vn_setxattr(vp, NATIVE_DATAPROTECT_XATTR, uio, XATTR_NOSECURITY, ctx);
++	uio_free(uio);
++}
++
++static void
++native_dataprotect_getattr(vnode_t vp, struct vnode_attr *vap, vfs_context_t ctx)
++{
++	uint32_t dp_class = 0;
++	size_t size = sizeof(dp_class);
++	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
++	if (uio == NULL) {
++		return;
++	}
++	uio_addiov(uio, CAST_USER_ADDR_T(&dp_class), sizeof(dp_class));
++	if (vn_getxattr(vp, NATIVE_DATAPROTECT_XATTR, uio, &size, XATTR_NOSECURITY, ctx) != 0 ||
++	    dp_class == 0 || dp_class > 7) {
++		dp_class = NATIVE_DATAPROTECT_CLASS_D;
++	}
++	uio_free(uio);
++	vap->va_dataprotect_class = dp_class;
++	VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++}
++
+ errno_t
+ VNOP_CREATE(vnode_t dvp, vnode_t * vpp, struct componentname * cnp, struct vnode_attr * vap, vfs_context_t ctx)
+ {
+ 	int _err;
+ 	struct vnop_create_args a;
++	int emulated_dp = 0;
++	uint32_t dp_class = 0;
++
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(dvp)) {
++		emulated_dp = 1;
++		dp_class = vap->va_dataprotect_class;
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_flags);
++	}
+ 
+ 	a.a_desc = &vnop_create_desc;
+ 	a.a_dvp = dvp;
+@@ -3523,6 +3588,12 @@
+ 
+ 	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
+ 	if (_err == 0 && *vpp) {
++		if (emulated_dp) {
++			if (dp_class != 0 && dp_class <= 7) {
++				native_dataprotect_store(*vpp, dp_class, ctx);
++			}
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
+ 		DTRACE_FSINFO(create, vnode_t, *vpp);
+ 	}
+ 
+@@ -3727,6 +3798,9 @@
+ 
+ 	_err = (*vp->v_op[vnop_getattr_desc.vdesc_offset])(&a);
+ 	DTRACE_FSINFO(getattr, vnode_t, vp);
++	if (_err == 0 && VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(vp)) {
++		native_dataprotect_getattr(vp, vap, ctx);
++	}
+ 
+ 	return _err;
+ }
+@@ -3755,6 +3829,14 @@
+ 	a.a_vap = vap;
+ 	a.a_context = ctx;
+ 
++	if (VATTR_IS_ACTIVE(vap, va_dataprotect_class) && native_dataprotect_emulated(vp)) {
++		native_dataprotect_store(vp, vap->va_dataprotect_class, ctx);
++		VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++		if (vap->va_active == 0) {
++			return 0;
++		}
++	}
+ 	_err = (*vp->v_op[vnop_setattr_desc.vdesc_offset])(&a);
+ 	DTRACE_FSINFO(setattr, vnode_t, vp);
+ 

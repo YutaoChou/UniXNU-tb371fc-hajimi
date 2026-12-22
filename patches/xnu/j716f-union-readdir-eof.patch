@@ -1,0 +1,27 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -10444,7 +10444,7 @@
+ 		vnode_t uvp;
+ 
+ 		if (lookup_traverse_union(vp, &uvp, &context) == 0) {
+-			if (vnode_ref(uvp) == 0) {
++			if (vnode_isdir(uvp) && vnode_ref(uvp) == 0) {
+ 				fp_set_data(fp, uvp);
+ 				fp->fp_glob->fg_offset = 0;
+ 				vnode_rele(vp);
+@@ -10457,6 +10457,15 @@
+ 			}
+ 		}
+ 	}
++	/*
++	 * A union directory continues into the covered lower directory on the
++	 * call that finds no more upper entries. Reporting EOF while returning
++	 * upper entries lets getdirentries64() emit GETDIRENTRIES64_EOF so libc
++	 * readdir() stops before ever descending into the lower directory.
++	 */
++	if (*eofflag && (vp->v_mount->mnt_flag & MNT_UNION) && (user_ssize_t)bufsize != uio_resid(auio)) {
++		*eofflag = 0;
++	}
+ #endif /* CONFIG_UNION_MOUNTS */
+ 
+ 	vnode_put(vp);

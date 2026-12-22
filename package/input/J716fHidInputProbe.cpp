@@ -8,6 +8,7 @@
 #include <libkern/c++/OSIterator.h>
 #include <libkern/c++/OSKext.h>
 #include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
@@ -89,8 +90,12 @@ static IORegistryEntry *findEventDriver(IORegistryEntry *parent, unsigned depth)
 __attribute__((noinline)) void native_hid_live_checkpoint(IOService *device) {
   if (!device) return;
   if (IORegistryEntry *driver = findEventDriver(device, 4)) {
+    OSNumber *page = OSDynamicCast(OSNumber, driver->getProperty("PrimaryUsagePage"));
+    OSNumber *usage = OSDynamicCast(OSNumber, driver->getProperty("PrimaryUsage"));
+    const bool digitizerPair =
+        page && usage && page->unsigned32BitValue() == 0x0du && usage->unsigned32BitValue() == 4u;
     static IORegistryEntry *published_for = nullptr;
-    if (device->getProperty("Built-In") && published_for != driver) {
+    if (device->getProperty("Built-In") && (published_for != driver || !digitizerPair)) {
       published_for = driver;
       driver->setProperty("Built-In", kOSBooleanTrue);
       driver->setProperty("DisplayIntegrated", kOSBooleanTrue);
@@ -178,6 +183,20 @@ void j716f_hid_input_probe(void) {
         } else {
           IOLog("[J716F hid] NativeHidInput published (drv_rc=0x%x dev_sz=%u)\n",
                 static_cast<unsigned>(j716f_hid_driver_load_status), hid_dev_size);
+          unsigned touch_hid = 0, split = 0;
+          PE_parse_boot_argn("sheng-touch-split", &split, sizeof(split));
+          if (split == 1 && PE_parse_boot_argn("touch-hid", &touch_hid, sizeof(touch_hid)) &&
+              touch_hid == 1) {
+            IOService *touch = native_hid_touch_allocate();
+            const bool touch_started = touch && touch->metaCast("IOHIDDevice") && touch->init() &&
+                                       touch->attach(resource) && touch->start(resource);
+            if (!touch_started && touch) {
+              touch->detach(resource);
+              OSSafeReleaseNULL(touch);
+            } else if (touch_started) {
+              IOLog("[J716F hid] NativeHidInput split touch device published\n");
+            }
+          }
         }
       } else {
         IOLog("[J716F hid] postModLoad failed rc=%d\n", j716f_hid_meta_status);

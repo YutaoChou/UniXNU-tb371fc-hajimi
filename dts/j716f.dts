@@ -34,6 +34,14 @@
             no-map;
         };
     };
+
+    // Expose /arm-io/wlan in the Apple DeviceTree so launchd's _LimitLoadToDeviceTree
+    // rule loads com.apple.wifid for the QCA6390 Wi-Fi interface (en0).
+    wlan {
+        unixnu,adt-name = "wlan";
+        compatible = "qcom,qca6390";
+        status = "okay";
+    };
 };
 
 // All 8 Kryo 585 cores (4x A55 E + 4x A77 P) from sm8250.dtsi are enabled in the ADT;

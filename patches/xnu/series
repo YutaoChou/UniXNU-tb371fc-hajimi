@@ -9,3 +9,10 @@ j716f-skip-setup.patch
 j716f-proc-churn.patch
 j716f-jetsam-floor.patch
 j716f-panic-bootloader.patch
+j716f-wifi-service-mount.patch
+j716f-audio-hal-mount.patch
+j716f-union-readdir-eof.patch
+j716f-owner-dataprotect.patch
+j716f-bluetooth-runtime-mount.patch
+j716f-appsync-user-trust.patch
+j716f-appsync-runtime.patch

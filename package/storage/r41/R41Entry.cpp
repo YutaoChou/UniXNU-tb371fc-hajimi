@@ -1098,6 +1098,104 @@ __attribute__((weak)) unsigned native_ufs_store_gpt_check(void) {
   return status;
 }
 
+// Read-only UFS LUN 4 GPT lookup and block read for SM8250 ADSP firmware ("modem_a"/"modem_b"/"modem").
+// Strictly limited to LUN 4 (kKnownLun) and strictly read-only — never touches LUN 0 or any write path.
+int native_ufs_part_find(const char *name, uint32_t *lun, uint64_t *first, uint64_t *blocks) {
+  using namespace j716f_ram_store;
+  if (!name || !name[0] || !lun || !first || !blocks) return 0;
+  auto &tr = j716f_r41_kernel::transport;
+  if (!tr.online() || !tr.lun4().ready || tr.lun4().blocks < 4) return 0;
+
+  uint8_t *blk = static_cast<uint8_t *>(IOMallocZero(kBlockBytes));
+  if (!blk) return 0;
+
+  int found = 0;
+  if (tr.readBlocksWithSink(j716f_r41::kKnownLun, 1, 1, copyOutSink, blk) &&
+      le64At(blk) == 0x5452415020494645ULL) {
+    const uint32_t hdr_size = le32At(blk + 12);
+    const uint32_t hdr_crc = le32At(blk + 16);
+    const uint64_t entry_lba = le64At(blk + 72);
+    const uint32_t total_slots = le32At(blk + 80);
+    const uint32_t entry_size = le32At(blk + 84);
+    const uint32_t entries_crc = le32At(blk + 88);
+
+    bool hdr_ok = false;
+    if (hdr_size >= 92 && hdr_size <= kBlockBytes) {
+      bzero(blk + 16, 4);
+      hdr_ok = (j716f_r41::ieeeCrc32(blk, hdr_size) == hdr_crc);
+    }
+
+    if (hdr_ok && entry_size >= 128 && entry_size <= kBlockBytes &&
+        (kBlockBytes % entry_size) == 0 && total_slots > 0 && total_slots <= 256 &&
+        entry_lba >= 2 && entry_lba < tr.lun4().blocks) {
+      const uint64_t total_bytes = static_cast<uint64_t>(total_slots) * entry_size;
+      const uint64_t entry_blocks = (total_bytes + kBlockBytes - 1) / kBlockBytes;
+      if (entry_blocks > 0 && entry_blocks <= 32 && entry_blocks <= tr.lun4().blocks - entry_lba) {
+        uint32_t running_crc = 0xFFFFFFFFU;
+        uint64_t rem = total_bytes;
+        uint32_t slot_idx = 0;
+        uint64_t matched_first = 0, matched_last = 0;
+        bool matched = false;
+        bool read_ok = true;
+
+        for (uint64_t b = 0; b < entry_blocks; ++b) {
+          if (!tr.readBlocksWithSink(j716f_r41::kKnownLun, entry_lba + b, 1, copyOutSink, blk)) {
+            read_ok = false;
+            break;
+          }
+          const size_t chunk = rem < kBlockBytes ? static_cast<size_t>(rem) : kBlockBytes;
+          running_crc = j716f_r41::crc32Step(running_crc, blk, chunk);
+          rem -= chunk;
+
+          for (size_t off = 0; off + entry_size <= chunk && slot_idx < total_slots;
+               off += entry_size, ++slot_idx) {
+            const uint8_t *e = blk + off;
+            bool zero_guid = true;
+            for (unsigned g = 0; g < 16; ++g) {
+              if (e[g] != 0) { zero_guid = false; break; }
+            }
+            if (zero_guid) continue;
+            char pname[40] = {};
+            size_t npos = 0;
+            for (unsigned c = 0; c < 36 && npos + 1 < sizeof(pname); ++c) {
+              const uint16_t ch = static_cast<uint16_t>(e[56 + 2 * c]) |
+                                  (static_cast<uint16_t>(e[56 + 2 * c + 1]) << 8);
+              if (!ch) break;
+              pname[npos++] = (ch < 0x80) ? static_cast<char>(ch) : '?';
+            }
+            pname[npos] = '\0';
+            if (!matched && strcmp(pname, name) == 0) {
+              matched_first = le64At(e + 32);
+              matched_last = le64At(e + 40);
+              matched = true;
+            }
+          }
+        }
+
+        if (read_ok && (running_crc ^ 0xFFFFFFFFU) == entries_crc && matched &&
+            matched_first <= matched_last && matched_last < tr.lun4().blocks) {
+          *lun = j716f_r41::kKnownLun;
+          *first = matched_first;
+          *blocks = matched_last - matched_first + 1ULL;
+          found = 1;
+        }
+      }
+    }
+  }
+
+  IOFree(blk, kBlockBytes);
+  return found;
+}
+
+int native_ufs_part_read(uint32_t lun, uint64_t lba, uint32_t blocks, void *dst) {
+  using namespace j716f_ram_store;
+  if (lun != j716f_r41::kKnownLun || !dst || !blocks) return 0;
+  auto &tr = j716f_r41_kernel::transport;
+  if (!tr.online() || !tr.lun4().ready) return 0;
+  if (lba >= tr.lun4().blocks || blocks > tr.lun4().blocks - lba) return 0;
+  return tr.readBlocksWithSink(j716f_r41::kKnownLun, lba, blocks, copyOutSink, dst) ? 1 : 0;
+}
+
 int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **data,
                            unsigned *size) {
   constexpr unsigned kCount =
