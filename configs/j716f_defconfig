@@ -32,4 +32,4 @@ CONFIG_XNU_OWNER_DATA_VOLUME_UUID="E146D844-B009-41DE-900A-8E49DCFEBA81"
 CONFIG_XNU_DT_PANIC_REGION=y
 
 # Consolidated SM8250 + board read-only UFS/SHNGROOT + NativeRamBlock archive.
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/j716f-storage-active/libJ716fStorageBringup.a"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/j716f-storage-active/libJ716fStorageBringup.a -Wl,-force_load,{tree}/build/tb371-wifi/libJ716fWifi.a"

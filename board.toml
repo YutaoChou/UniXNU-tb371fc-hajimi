@@ -10,7 +10,7 @@ os_profile = "ipados-17.7.11-21H461"
 description = "Lenovo Xiaoxin Pad Pro 12.7 (TB371FC) iPadOS 17.7.11 bring-up (ported from TB-J716F)"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot", "AdrenoFirmware", "AdrenoPM4", "ArmSmmu4K"]
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot", "AdrenoFirmware", "AdrenoPM4", "ArmSmmu4K", "Ath12kWifi"]
 
 [kernel]
 defconfig = "j716f_defconfig"
@@ -29,6 +29,7 @@ archives = [
   "prepare-storage-headers.py",
   "build-j716f-storage-active.py",
   "build-j716f-display-keystore.py",
+  "build-j716f-wifi.py",
 ]
 
 [kernel.embedded_components]
