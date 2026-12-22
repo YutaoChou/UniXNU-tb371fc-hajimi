@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +87,13 @@ jobs:
             [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/opt/homebrew/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
           done
           [ "$ok" = 1 ]
+
+      - name: Select Xcode 26 (the core's driver builds use warning options that clang 16 rejects)
+        if: ${{ !inputs.check_only }}
+        run: |
+          newest=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$newest"
+          xcode-select -p && xcrun clang --version | head -1
 
       - name: Validate platform seed
         if: ${{ !inputs.check_only }}
