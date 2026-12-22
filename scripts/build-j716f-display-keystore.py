@@ -729,14 +729,6 @@ def main() -> None:
     usb_cdc_src = usb_dir / 'J716fUsbDebugCdc.cpp'
     wifi_dir = ROOT / 'kits/j716f/wifi'
     wifi_probe_src = wifi_dir / 'Tb371fcWifiProbe.cpp'
-    # The Bluetooth, audio, battery and debug-console sources call into the Wi-Fi tree through weak imports, and the kernel
-    # link refuses an undefined symbol even then (run 51075415042). These carry what they need without the full stack
-    # archive of build-j716f-wifi.py: the RPMh adapter (tb371_rpmh_*), the staged probe (tb371_wifi_*, j716f_wifi_init),
-    # the firmware reader (sheng_fw_*) and, for the rest, J716fWifiStackStubs.cpp.
-    wifi_rpmh_src = wifi_dir / 'J716fWifiRpmh.cpp'
-    wifi_stage_src = wifi_dir / 'J716fWifiProbe.cpp'
-    wifi_fw_src = wifi_dir / 'J716fWifiFirmware.cpp'
-    wifi_stubs_src = wifi_dir / 'J716fWifiStackStubs.cpp'
     audio_dir = ROOT / 'kits/j716f/audio'
     audio_c_names = (
         'FatVolume.c',
@@ -802,10 +794,6 @@ def main() -> None:
         *smmu_srcs,
         usb_cdc_src,
         wifi_probe_src,
-        wifi_rpmh_src,
-        wifi_stage_src,
-        wifi_fw_src,
-        wifi_stubs_src,
         *audio_c_srcs,
         audio_fw_src,
         audio_pa_src,
@@ -1018,10 +1006,6 @@ def main() -> None:
     smmu_objs = [OUT / f'{s.stem}.o' for s in smmu_srcs]
     usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
     wifi_probe_obj = OUT / 'Tb371fcWifiProbe.o'
-    wifi_rpmh_obj = OUT / 'J716fWifiRpmh.o'
-    wifi_stage_obj = OUT / 'J716fWifiProbe.o'
-    wifi_fw_obj = OUT / 'J716fWifiFirmware.o'
-    wifi_stubs_obj = OUT / 'J716fWifiStackStubs.o'
     audio_c_objs = [OUT / f'{s.stem}.o' for s in audio_c_srcs]
     audio_fw_obj = OUT / 'Tb371fcAdspFirmware.o'
     audio_pa_obj = OUT / 'Tb371fcSmartPA.o'
@@ -1321,11 +1305,6 @@ def main() -> None:
         ['-I', str(wifi_dir), '-I', str(input_dir)],
         allow_warnings=False,
     )
-    wifi_flags = ['-I', str(wifi_dir), '-I', str(input_dir)]
-    compile_cxx_from_record(record, wifi_rpmh_src, wifi_rpmh_obj, wifi_flags, allow_warnings=True)
-    compile_cxx_from_record(record, wifi_stage_src, wifi_stage_obj, wifi_flags, allow_warnings=True)
-    compile_cxx_from_record(record, wifi_fw_src, wifi_fw_obj, wifi_flags, allow_warnings=True)
-    compile_cxx_from_record(record, wifi_stubs_src, wifi_stubs_obj, wifi_flags, allow_warnings=True)
     audio_c_flags = ['-mgeneral-regs-only', '-I', str(audio_dir), '-I', str(input_dir)]
     for ac_src, ac_obj in zip(audio_c_srcs, audio_c_objs):
         compile_c_from_record(c_record, record, ac_src, ac_obj, audio_c_flags, allow_warnings=False)
@@ -1411,10 +1390,6 @@ def main() -> None:
         *smmu_objs,
         usb_cdc_obj,
         wifi_probe_obj,
-        wifi_rpmh_obj,
-        wifi_stage_obj,
-        wifi_fw_obj,
-        wifi_stubs_obj,
         *audio_c_objs,
         audio_fw_obj,
         audio_pa_obj,
@@ -1461,10 +1436,6 @@ def main() -> None:
         *smmu_srcs,
         usb_cdc_src,
         wifi_probe_src,
-        wifi_rpmh_src,
-        wifi_stage_src,
-        wifi_fw_src,
-        wifi_stubs_src,
         *audio_c_srcs,
         audio_fw_src,
         audio_pa_src,
