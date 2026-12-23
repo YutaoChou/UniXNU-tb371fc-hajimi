@@ -549,27 +549,46 @@ int voteQca6390PowerRails() {
 
 int mapResources() {
     if (bt.resources) return 0;
+    /* One line per step: on TB371FC the worker stopped in this function (stage 1, no log), so each call is named. */
+    IOLog("[bluetooth res] map regions\n");
     if (!mapRegion(bt.gcc, TB371_BT_GCC_BASE, TB371_BT_GCC_SIZE) ||
         !mapRegion(bt.uart, TB371_BT_UART_BASE, TB371_BT_UART_SIZE) ||
         !mapRegion(bt.wrapper, TB371_BT_QUP0_WRAP_BASE, TB371_BT_QUP0_WRAP_SIZE) ||
         !mapRegion(bt.tlmm, TB371_BT_TLMM_NORTH_BASE, TB371_BT_TLMM_NORTH_SIZE) ||
         !mapRegion(bt.smmu, TB371_BT_SMMU_BASE, TB371_BT_SMMU_SIZE)) {
+        IOLog("[bluetooth res] region map failed\n");
         return -ENOMEM;
     }
 
     const IOOptionBits opts = static_cast<IOOptionBits>(kIODirectionInOut) |
                               static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
                               static_cast<IOOptionBits>(kIOMemoryMapperNone);
+    IOLog("[bluetooth res] dma alloc\n");
     if (!bt.dma) {
         bt.dma = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, opts, kDmaBytes, 4096u);
     }
-    if (!bt.dma || bt.dma->prepare() != kIOReturnSuccess) return -ENOMEM;
+    if (!bt.dma) {
+        IOLog("[bluetooth res] dma alloc failed\n");
+        return -ENOMEM;
+    }
+    IOLog("[bluetooth res] dma prepare\n");
+    if (bt.dma->prepare() != kIOReturnSuccess) {
+        IOLog("[bluetooth res] dma prepare failed\n");
+        return -ENOMEM;
+    }
     IOByteCount segLen = 0;
+    IOLog("[bluetooth res] dma segment\n");
     const uint64_t pa = bt.dma->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
-    if (!pa || segLen < kDmaBytes) return -EIO;
+    if (!pa || segLen < kDmaBytes) {
+        IOLog("[bluetooth res] dma segment pa=0x%llx len=%llu\n", static_cast<unsigned long long>(pa),
+              static_cast<unsigned long long>(segLen));
+        return -EIO;
+    }
 
     const struct smmu_io io = {nullptr, srd, swr};
+    IOLog("[bluetooth res] smmu plan\n");
     bt.domain = smmu_plan_bypass(&io, TB371_BT_SMMU_SID, pa, kDmaBytes);
+    IOLog("[bluetooth res] smmu configure\n");
     const char *err = bt.domain.error ? bt.domain.error
                                       : smmu_configure_bypass(&io, &bt.domain, TB371_BT_SMMU_SID);
     if (err) {
@@ -695,7 +714,11 @@ int powerOn() {
     setPin(TB371_BT_GPIO_BT_EN, TB371_BT_BT_EN_CFG, 0);
     IOSleep(100);
 
-    if (!enableWrapperAndS6Clocks()) return -EIO;
+    IOLog("[bluetooth] enable QUP0 wrapper and SE6 clocks\n");
+    if (!enableWrapperAndS6Clocks()) {
+        IOLog("[bluetooth] enable QUP0 wrapper and SE6 clocks failed\n");
+        return -EIO;
+    }
     bt.gated = false;
 
     bt.hw_ver = bt.wrapper.va[1]; /* QUPV3_HW_VERSION */
@@ -886,7 +909,10 @@ void btWorker(void *, wait_result_t) {
         IOSleep(2000);
     }
 
+    IOLog("[bluetooth] power on (addon stage %d, tb371-wifi=%u)\n",
+          &native_gpu_addon_stage ? native_gpu_addon_stage : -1, wifi);
     int e = powerOn();
+    IOLog("[bluetooth] power on returned %d\n", e);
     if (e) (void)powerOff();
     publishPowerResult(true, e);
 

@@ -65,7 +65,7 @@ diff -ruN a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 diff -ruN a/security/mac_vfs.c b/security/mac_vfs.c
 --- a/security/mac_vfs.c	2026-12-02 22:15:00.000000000 +0800
 +++ b/security/mac_vfs.c	2026-12-02 22:15:00.000000000 +0800
-@@ -1240,19 +1240,39 @@
+@@ -1240,19 +1240,53 @@
  	static const char *const exempt[] = {
  		"/private/var/ngpu/wifi-bin/unixnu-wpa_supplicant",
  	};
@@ -75,9 +75,15 @@ diff -ruN a/security/mac_vfs.c b/security/mac_vfs.c
 +		"/usr/libexec/unixnu-appinst",
 +		"/usr/libexec/unixnu-appinstd",
 +	};
++	static const char *const bt_exempt[] = {
++		"/usr/sbin/bluetoothd",
++		"/private/var/ngpu/bluetooth-bin/bluetoothd",
++		"/usr/sbin/BlueTool",
++		"/private/var/ngpu/bluetooth-bin/BlueTool",
++	};
 -	uint32_t service = 0;
 -	char path[64];
-+	uint32_t service = 0, appsync = 0;
++	uint32_t service = 0, appsync = 0, bt_runtime = 0;
 +	char path[96];
  	int length = sizeof(path);
 -	if (!vp || !PE_parse_boot_argn("tb371-wifi-svc", &service, sizeof(service)) || !(service & 1)) {
@@ -86,7 +92,8 @@ diff -ruN a/security/mac_vfs.c b/security/mac_vfs.c
  	}
 +	PE_parse_boot_argn("tb371-wifi-svc", &service, sizeof(service));
 +	PE_parse_boot_argn("appsync", &appsync, sizeof(appsync));
-+	if (!(service & 1) && appsync != 1) {
++	PE_parse_boot_argn("tb371-bt-runtime", &bt_runtime, sizeof(bt_runtime));
++	if (!(service & 1) && appsync != 1 && !(bt_runtime & 1)) {
 +		return 0;
 +	}
  	if (vn_getpath(vp, path, &length) != 0) {
@@ -105,6 +112,13 @@ diff -ruN a/security/mac_vfs.c b/security/mac_vfs.c
 +	if (appsync == 1) {
 +		for (size_t i = 0; i < sizeof(appsync_exempt) / sizeof(appsync_exempt[0]); i++) {
 +			if (strcmp(path, appsync_exempt[i]) == 0) {
++				return 1;
++			}
++		}
++	}
++	if (bt_runtime & 1) {
++		for (size_t i = 0; i < sizeof(bt_exempt) / sizeof(bt_exempt[0]); i++) {
++			if (strcmp(path, bt_exempt[i]) == 0) {
 +				return 1;
 +			}
 +		}
