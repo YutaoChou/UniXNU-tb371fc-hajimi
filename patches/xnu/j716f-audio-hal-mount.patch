@@ -10,9 +10,8 @@ diff -ruN a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  /* j716f: wifi-xpc/ files the addon install wrote this boot (see the Wi-Fi service mount below). */
  static int tb371_wifi_xpc_written;
  /* j716f: the install's last successfully written file this boot, for the full sync after the loop. */
-@@ -7737,6 +7739,16 @@
- 			printf("tb371 wifi: launchd cache mount stage %d status %d\n", native_gpu_addon4_stage, native_gpu_addon4_status);
- 		}
+@@ -7731,5 +7733,15 @@
+ 		printf("tb371 wifi: launchd cache mount stage %d status %d (same boot)\n", native_gpu_addon4_stage, native_gpu_addon4_status);
  	}
 +	/* j716f: CoreAudio HAL server plug-in (ShengAudio.driver) union-mounted next to BuiltinAudioPlugin.driver when
 +	 * tb371-audio-hal=1 is set. Without this HAL bundle coreaudiod never sees the ShengAudio IOKit service or its volume control. */

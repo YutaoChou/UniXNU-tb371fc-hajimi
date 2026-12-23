@@ -99,7 +99,7 @@ diff -ruN a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  }
  /* The OS cryptex where iPadOS looks for it. The root volume's entries for cryptex content are links into /System/Cryptexes/OS, which
   * leads to /private/preboot/Cryptexes/OS; WebKit's processes are ExtensionKit extensions reached that way
-@@ -7666,6 +7717,26 @@
+@@ -7666,6 +7717,20 @@
  	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/assets/J120.HEIC",
  	    "/Library/Wallpaper/Collections/iPadOS_17~ipad.wallpaperCollection/Wallpapers/7570.iPadOS_17_Flat-1024w-1366h@2x~ipad.wallpaper/"
  	    "7570.iPadOS_17_Flat_Background-1024w-1366h@2x~ipad.ca/J120.png", &native_gpu_addon3_stage, &native_gpu_addon3_status);
@@ -107,21 +107,15 @@ diff -ruN a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +	 * /System/Library/xpc/launchd.plist after launchd_cache_loader checked launchd.plist.sig and found its CDHash in the trust cache;
 +	 * the addon's wifi-xpc/ carries the 21H461 cache with org.unixnu.wifi.supplicant added and its own detached signature, nothing
 +	 * else. The executable stays in /private/var/ngpu/wifi-bin; the Sandbox exec check that refuses xpcproxy there is skipped for
-+	 * that one path in security/mac_vfs.c. The mount waits for a boot in which the install did not rewrite wifi-xpc/: mounting the
-+	 * cache right after the install rewrote it hung PID 1 in a UFS write that never completed on the reference board; the stock
-+	 * cache is used for that one boot. Stage 6 = deferred (status = files written). */
++	 * that one path in security/mac_vfs.c. The cache is mounted on the same boot, also right after the install rewrote it (a RAM Data
++	 * store rewrites it on every boot); the install's F_FULLFSYNC commits the files first. On the reference board the mount right
++	 * after a rewrite once hung PID 1 in a UFS write, which the RAM store does not do. */
 +	uint32_t wifi_service = 0;
 +	if (PE_parse_boot_argn("tb371-wifi-svc", &wifi_service, sizeof(wifi_service)) && (wifi_service & 1)) {
-+		if (tb371_wifi_xpc_written) {
-+			native_gpu_addon4_stage = 6;
-+			native_gpu_addon4_status = tb371_wifi_xpc_written;
-+			printf("tb371 wifi: wifi-xpc written this boot (%d files): launchd cache mount deferred to the next boot\n", tb371_wifi_xpc_written);
-+		} else {
-+			static const char wifi_xpc_source[] = "/private/var/ngpu/wifi-xpc", wifi_xpc_point[] = "/System/Library/xpc";
-+			native_gpu_addon_mount(p, scratch, 0xa00, wifi_xpc_source, sizeof(wifi_xpc_source), wifi_xpc_point, sizeof(wifi_xpc_point),
-+			    "/System/Library/xpc/extensions.plist", "/System/Library/xpc/launchd.plist", &native_gpu_addon4_stage, &native_gpu_addon4_status);
-+			printf("tb371 wifi: launchd cache mount stage %d status %d\n", native_gpu_addon4_stage, native_gpu_addon4_status);
-+		}
++		static const char wifi_xpc_source[] = "/private/var/ngpu/wifi-xpc", wifi_xpc_point[] = "/System/Library/xpc";
++		native_gpu_addon_mount(p, scratch, 0xa00, wifi_xpc_source, sizeof(wifi_xpc_source), wifi_xpc_point, sizeof(wifi_xpc_point),
++		    "/System/Library/xpc/extensions.plist", "/System/Library/xpc/launchd.plist", &native_gpu_addon4_stage, &native_gpu_addon4_status);
++		printf("tb371 wifi: launchd cache mount stage %d status %d (same boot)\n", native_gpu_addon4_stage, native_gpu_addon4_status);
 +	}
  	native_cryptex_os_view(p, scratch);
  	native_gestalt_cache_drop(p, scratch);
