@@ -102,6 +102,10 @@ def module_dir():
 MODULE = module_dir()
 LINUX = MODULE / 'deps/linux'
 ATH11K = LINUX / 'drivers/net/wireless/ath/ath11k'
+# A fresh checkout of the module (the CI feed) carries no Linux sources: install the locked ones
+# (tools/source-lock.json) before they are required. On TB371FC's first CI build the requirement came first
+# and the step stopped with 'pci.c missing' (run 51349954208).
+run(['bash', MODULE / 'tools/fetch-sources.sh'])
 require((ATH11K / 'pci.c').is_file(), f'{ATH11K}/pci.c missing: the module checkout has no ath11k (tools/fetch-sources.sh)')
 OUT.mkdir(parents=True, exist_ok=True)
 RAW.mkdir(exist_ok=True)
@@ -109,7 +113,6 @@ RAW.mkdir(exist_ok=True)
 (OUT / 'compile-errors.txt').unlink(missing_ok=True)
 
 # The module's own generated trees (pinned headers, mac80211/cfg80211/crypto copies, MHI and QMI with their OS patches).
-run(['bash', MODULE / 'tools/fetch-sources.sh'], stdout=subprocess.DEVNULL)
 run(['bash', MODULE / 'tools/prepare.sh'], stdout=subprocess.DEVNULL)
 
 
