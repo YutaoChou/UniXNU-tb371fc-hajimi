@@ -105,6 +105,19 @@ ATH11K = LINUX / 'drivers/net/wireless/ath/ath11k'
 # A fresh checkout of the module (the CI feed) carries no Linux sources: install the locked ones
 # (tools/source-lock.json) before they are required. On TB371FC's first CI build the requirement came first
 # and the step stopped with 'pci.c missing' (run 51349954208).
+#
+# The pinned module's tools/fetch-sources.py hands the locked paths to 'git sparse-checkout add' with their
+# leading slash, which this git rejects ('fatal: specify directories rather than patterns (no leading slash)',
+# run 51353777907); upstream fixed it by stripping the slashes and passing --skip-checks. The feed checkout is
+# disposable, so backport the same two changes into it rather than forking the module.
+module_fetch = MODULE / 'tools/fetch-sources.py'
+if module_fetch.is_file():
+    text = module_fetch.read_text()
+    fixed = text.replace('"sparse-checkout", "add", *source["paths"]',
+                         '"sparse-checkout", "add", "--skip-checks", *paths')
+    if fixed != text:
+        module_fetch.write_text(fixed)
+        print('build-j716f-wifi: patched the module fetch script for this git (leading-slash sparse paths)')
 run(['bash', MODULE / 'tools/fetch-sources.sh'])
 require((ATH11K / 'pci.c').is_file(), f'{ATH11K}/pci.c missing: the module checkout has no ath11k (tools/fetch-sources.sh)')
 OUT.mkdir(parents=True, exist_ok=True)
