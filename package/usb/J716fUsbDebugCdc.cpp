@@ -884,6 +884,27 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                  static_cast<unsigned long long>(&native_gop_gpu_completions ? native_gop_gpu_completions : 0ULL),
                  &j716f_legacy_gpu_fallbacks ? j716f_legacy_gpu_fallbacks : 0u);
         s.reply.writeStr(buf);
+        /* TB371FC: the timing the bootloader left in the two display interfaces (qcom,sde-intf-off 0x6b000 and
+         * 0x6b800), read only. HSYNC_CTL holds hsync_period << 16; VSYNC_PERIOD_F0 holds the pixels per frame
+         * (vsync_period * hsync_period): 1745 * 2050 = 3577250 is the panel's 120 Hz mode, twice that its 60 Hz. */
+        static IOMemoryMap *intfMaps[2] = {};
+        static volatile uint32_t *intfVa[2] = {};
+        for (unsigned n = 0; n < 2 && !intfVa[n]; ++n) {
+            IODeviceMemory *memory = IODeviceMemory::withRange(0xAE6B000ull + 0x800ull * n, 0x2B8);
+            if (!memory) break;
+            intfMaps[n] = memory->map(kIOMapAnywhere | kIOMapInhibitCache);
+            memory->release();
+            intfVa[n] = intfMaps[n]
+                ? reinterpret_cast<volatile uint32_t *>(static_cast<uintptr_t>(intfMaps[n]->getVirtualAddress()))
+                : nullptr;
+        }
+        if (intfVa[0] && intfVa[1]) {
+            snprintf(buf, sizeof(buf),
+                     "[usb] INTF: intf0 hctl=0x%x vperiod=%u vstart=%u vend=%u | intf1 hctl=0x%x vperiod=%u vstart=%u vend=%u\r\n",
+                     intfVa[0][0x008 >> 2], intfVa[0][0x00C >> 2], intfVa[0][0x01C >> 2], intfVa[0][0x024 >> 2],
+                     intfVa[1][0x008 >> 2], intfVa[1][0x00C >> 2], intfVa[1][0x01C >> 2], intfVa[1][0x024 >> 2]);
+            s.reply.writeStr(buf);
+        }
     } else if (strEq(raw, "touch") || strEq(raw, "input") || strEq(raw, "input.status")) {
         snprintf(buf, sizeof(buf),
                  "[usb] TOUCH: stage=%u strokes=%u btn_mask=0x%x btn_chg=%u btn_err=%d\r\n",
