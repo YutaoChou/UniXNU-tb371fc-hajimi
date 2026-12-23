@@ -1164,9 +1164,9 @@ void publishA650MetalAccelerator() {
         "CollectionsPoste,KaleidoscopePost,AegirPoster,EmojiPosterExten,PridePosterExten,"
         "AmbientPosterExt,GradientPosterEx,UnityPosterExten,WallpaperPoster,"
         /* Upstream J716F's list continues with the apps that draw with Metal; Camera and SpringBoardEducation
-         * were refused on TB371FC (IOUC AGXDeviceUserClient failed MACF). */
+         * and MobileSMS were refused on TB371FC (IOUC AGXDeviceUserClient failed MACF). */
         "PhotosUIService,Spotlight,MobileNotes,MobileTimer,MobileCal,Weather,Files,Maps,Books,Music,Tips,"
-        "Reminders,Contacts,Shortcuts,Camera,SpringBoardEducation");
+        "Reminders,Contacts,Shortcuts,Camera,SpringBoardEducation,MobileSMS");
     if (!accel->attach(IOService::getPlatform())) {
         accel->release();
         snprintf(row, cap, "METAL attach_err");
