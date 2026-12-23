@@ -913,7 +913,8 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strStarts(raw, "clock.set ")) {
         /* No network means no time sync: the clock is set from the host, in seconds since 1970. */
         bool ok1 = false;
-        const uint32_t secs = parseUint(raw + 10, &ok1);
+        const char *p = raw + 10;
+        const uint32_t secs = parseUint(p, &ok1);
         if (!ok1) {
             s.reply.writeStr("[usb] CLOCK: usage: clock.set <seconds since 1970>\r\n");
         } else {
