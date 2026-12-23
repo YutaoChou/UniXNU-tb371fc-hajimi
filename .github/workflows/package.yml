@@ -61,6 +61,32 @@ jobs:
             git -C UniXNU apply "$PWD/$patch"
           done
 
+      - name: Stage the SM8250 display controller constants that direct scanout needs
+        run: |
+          # Upstream J716F's build script rewrites these two lines of the core's NativeLegacyDisplay.cpp before
+          # compiling it (build-j716f-display-keystore.py); the pinned core compiles it as is, so dpu-scanout=2
+          # would flush the wrong register and scan the boot framebuffer with the wrong stride. TB371FC's boot
+          # framebuffer is 2944x1840 at 0x9c000000, 11776 bytes per row (0x2e00).
+          python3 - UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp <<'PY2'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding='utf-8')
+          pairs = [
+              ('static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;',
+               'static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x1018,kBootIova=0x9c000000U,kBootStride=0x2e00;'),
+              ('IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);',
+               'IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x84000);'),
+          ]
+          for old, new in pairs:
+              if text.count(old) == 1:
+                  text = text.replace(old, new)
+              else:
+                  print(f'anchor found {text.count(old)} times, left alone: {old[:70]}')
+          path.write_text(text, encoding='utf-8')
+          PY2
+          grep -n "kCtlFlush=" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-200
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Denis0x00/uefi-j716f
