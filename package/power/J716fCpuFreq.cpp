@@ -10,7 +10,8 @@
 // Boot-args:
 //   cpufreq=1  read-only probe + log
 //   cpufreq=3  vote highest non-turbo frequency on all 3 domains + L3
-//   cpufreq=4  L3 max + 16 ms dynamic governor with touch/button boost
+//   cpufreq=4  L3 max + 16 ms dynamic governor with touch/button boost (a big cluster that is
+//              active runs at its top frequency; the little cluster follows its load)
 //   cpufreq-cap=<MHz>  optional upper cap
 //   cpufreq-min=<MHz>  optional lower floor
 #include <IOKit/IOLib.h>
@@ -316,7 +317,10 @@ void cpufreqThread(void *, wait_result_t) {
         if (boost) {
           want = l.count - 1U;
         } else if (quiet[d] < 12U) {
-          while (want + 1 < l.count && l.khz[want] * 2U < l.khz[l.count - 1U]) ++want;
+          /* An active big cluster runs at its top frequency: interface work comes in short bursts that never
+           * reach the busy ratio the formula above scales by (measured on TB371FC: scrolling held the A77
+           * cluster at 1286 MHz, half its top speed, and produced 29% fewer frames than cpufreq=3). */
+          want = l.count - 1U;
         }
       }
       if (want > cur[d]) {

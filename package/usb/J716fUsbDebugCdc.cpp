@@ -886,7 +886,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         s.reply.writeStr(buf);
         /* TB371FC: the timing the bootloader left in the two display interfaces (qcom,sde-intf-off 0x6b000 and
          * 0x6b800), read only. HSYNC_CTL holds hsync_period << 16; VSYNC_PERIOD_F0 holds the pixels per frame
-         * (vsync_period * hsync_period): 1745 * 2050 = 3577250 is the panel's 120 Hz mode, twice that its 60 Hz. */
+         * (vsync_period * hsync_period): 1745 * 2050 = 3577250 is the panel's 120 Hz mode, twice that its 60 Hz.
+         * FRAME_LINE_COUNT_EN bit 0, when the bootloader left it set, makes FRAME_COUNT advance once per frame, so
+         * two readings a known time apart give the refresh rate the panel really runs at. */
         static IOMemoryMap *intfMaps[2] = {};
         static volatile uint32_t *intfVa[2] = {};
         for (unsigned n = 0; n < 2 && !intfVa[n]; ++n) {
@@ -900,9 +902,23 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         }
         if (intfVa[0] && intfVa[1]) {
             snprintf(buf, sizeof(buf),
-                     "[usb] INTF: intf0 hctl=0x%x vperiod=%u vstart=%u vend=%u | intf1 hctl=0x%x vperiod=%u vstart=%u vend=%u\r\n",
+                     "[usb] INTF: intf0 hctl=0x%x vperiod=%u vstart=%u vend=%u fcen=0x%x fcnt=%u | "
+                     "intf1 hctl=0x%x vperiod=%u vstart=%u vend=%u fcen=0x%x fcnt=%u\r\n",
                      intfVa[0][0x008 >> 2], intfVa[0][0x00C >> 2], intfVa[0][0x01C >> 2], intfVa[0][0x024 >> 2],
-                     intfVa[1][0x008 >> 2], intfVa[1][0x00C >> 2], intfVa[1][0x01C >> 2], intfVa[1][0x024 >> 2]);
+                     intfVa[0][0x0A8 >> 2], intfVa[0][0x0AC >> 2],
+                     intfVa[1][0x008 >> 2], intfVa[1][0x00C >> 2], intfVa[1][0x01C >> 2], intfVa[1][0x024 >> 2],
+                     intfVa[1][0x0A8 >> 2], intfVa[1][0x0AC >> 2]);
+            s.reply.writeStr(buf);
+        }
+    } else if (strStarts(raw, "clock.set ")) {
+        /* No network means no time sync: the clock is set from the host, in seconds since 1970. */
+        bool ok1 = false;
+        const uint32_t secs = parseUint(raw + 10, &ok1);
+        if (!ok1) {
+            s.reply.writeStr("[usb] CLOCK: usage: clock.set <seconds since 1970>\r\n");
+        } else {
+            clock_set_calendar_microtime(static_cast<clock_sec_t>(secs), 0u);
+            snprintf(buf, sizeof(buf), "[usb] CLOCK: calendar set to %u\r\n", secs);
             s.reply.writeStr(buf);
         }
     } else if (strEq(raw, "touch") || strEq(raw, "input") || strEq(raw, "input.status")) {
