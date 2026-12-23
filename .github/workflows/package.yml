@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,6 +94,16 @@ jobs:
           newest=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           sudo xcode-select -s "$newest"
           xcode-select -p && xcrun clang --version | head -1
+
+      - name: Drop the warning option that an older Xcode 26 clang does not know
+        if: ${{ !inputs.check_only }}
+        run: |
+          if echo 'int f(void){return 0;}' | xcrun clang -x c -Wno-unnecessary-virtual-specifier -fsyntax-only - 2>&1 | grep -q 'unknown warning option'; then
+            grep -rlF -- '-Wno-unnecessary-virtual-specifier' UniXNU/scripts device/scripts | while read -r file; do
+              sed -i '' -e "s/, *'-Wno-unnecessary-virtual-specifier'//g" -e "s/'-Wno-unnecessary-virtual-specifier',\{0,1\}//g" -e 's/ -Wno-unnecessary-virtual-specifier//g' "$file"
+            done
+            echo "option removed; still present in:"; grep -rlF -- '-Wno-unnecessary-virtual-specifier' UniXNU/scripts device/scripts || echo none
+          fi
 
       - name: Validate platform seed
         if: ${{ !inputs.check_only }}
