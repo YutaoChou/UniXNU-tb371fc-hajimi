@@ -1162,7 +1162,11 @@ void publishA650MetalAccelerator() {
         "PosterBoard,chronod,MobileSlideShow,Preferences,MobileSafari,com.apple.WebKit,"
         "UserEventAgent,CARenderServer,WindowServer,WidgetRenderer_D,PhotosPosterProv,"
         "CollectionsPoste,KaleidoscopePost,AegirPoster,EmojiPosterExten,PridePosterExten,"
-        "AmbientPosterExt,GradientPosterEx,UnityPosterExten,WallpaperPoster");
+        "AmbientPosterExt,GradientPosterEx,UnityPosterExten,WallpaperPoster,"
+        /* Upstream J716F's list continues with the apps that draw with Metal; Camera and SpringBoardEducation
+         * and MobileSMS were refused on TB371FC (IOUC AGXDeviceUserClient failed MACF). */
+        "PhotosUIService,Spotlight,MobileNotes,MobileTimer,MobileCal,Weather,Files,Maps,Books,Music,Tips,"
+        "Reminders,Contacts,Shortcuts,Camera,SpringBoardEducation,MobileSMS");
     if (!accel->attach(IOService::getPlatform())) {
         accel->release();
         snprintf(row, cap, "METAL attach_err");
