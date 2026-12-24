@@ -115,9 +115,24 @@ if module_fetch.is_file():
     text = module_fetch.read_text()
     fixed = text.replace('"sparse-checkout", "add", *source["paths"]',
                          '"sparse-checkout", "add", "--skip-checks", *paths')
+    # The lock pins releng/15.1 by commit, but that branch has moved on (run 51369215145: expected
+    # 95719d8a, the clone got 3eb35a58). Fetch the locked commit itself -- GitHub allows fetching by SHA --
+    # instead of failing the whole fetch over a moving branch.
+    moved = '''    revision = git(directory, "rev-parse", "HEAD")
+    if revision != source["commit"]:
+        raise SystemExit(f"{name}: expected {source['commit']}, found {revision}; preserve the existing checkout and select the locked source")'''
+    moved_fixed = '''    revision = git(directory, "rev-parse", "HEAD")
+    if revision != source["commit"]:
+        subprocess.run(["git", "-C", str(directory), "fetch", "--depth", "1", "origin", source["commit"]], check=True)
+        subprocess.run(["git", "-C", str(directory), "checkout", "--detach", "FETCH_HEAD"], check=True)
+        revision = git(directory, "rev-parse", "HEAD")
+        if revision != source["commit"]:
+            raise SystemExit(f"{name}: expected {source['commit']}, found {revision}; preserve the existing checkout and select the locked source")'''
+    if moved_fixed not in fixed and moved in fixed:
+        fixed = fixed.replace(moved, moved_fixed)
+        print('build-j716f-wifi: patched the module fetch script to fetch a moved locked ref by commit')
     if fixed != text:
         module_fetch.write_text(fixed)
-        print('build-j716f-wifi: patched the module fetch script for this git (leading-slash sparse paths)')
 run(['bash', MODULE / 'tools/fetch-sources.sh'])
 require((ATH11K / 'pci.c').is_file(), f'{ATH11K}/pci.c missing: the module checkout has no ath11k (tools/fetch-sources.sh)')
 OUT.mkdir(parents=True, exist_ok=True)
