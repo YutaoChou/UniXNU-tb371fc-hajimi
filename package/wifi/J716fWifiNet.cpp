@@ -43,7 +43,9 @@ extern "C" {
 #include "J716fWifiScan.h"
 #include "J716fWifiScanResult.h"
 #include "J716fWifiScanPolicy.h"
+#ifdef NW_WIFI_SCAN_FREQUENCIES_MAX
 static_assert(SHENG_WIFI_SCAN_FREQUENCIES == NW_WIFI_SCAN_FREQUENCIES_MAX, "scan frequency count matches nw_abi");
+#endif
 
 extern "C" void native_wifi_logf(int level, const char *fmt, ...);
 extern "C" int tb371_wifi_file(const char *name, const uint8_t **data, size_t *size);
@@ -606,7 +608,14 @@ int apple80211(bool set, apple80211req &rq) {
       gScanning = 1; gScanCursor = 0; gResultsShown = link == ShengWifiLinkNone ? 0 : 24;
       const uint8_t *wantSsid = (ssid && ssidLength && ssidLength <= 32) ? ssid : nullptr;
       const uint32_t wantSsidLen = wantSsid ? ssidLength : 0;
+#ifdef NW_WIFI_SCAN_FREQUENCIES_MAX
       int result = nw_wifi_scan_frequencies(wantSsid, wantSsidLen, frequencies ? mhz : nullptr, frequencies);
+#else
+      // The module the pinned core fetches (Ath12kWifi 28de7b9) predates channel-filtered scans: its ABI only
+      // grew nw_wifi_scan_frequencies upstream later (run 51471809693). Scan every channel; the beacons still
+      // carry each network, and the policy layer (sheng_wifi_scan_on_air) only loses its channel hint.
+      int result = nw_wifi_scan(wantSsid, wantSsidLen);
+#endif
       if (result) { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); return ENETDOWN; }
       if (!merged) sheng_wifi_air_mark(&gAir, mhz, frequencies, now);
       tb371_wifi_wake(); return 0; }
