@@ -103,6 +103,22 @@ void failStage(int stage, int err) {
     j716f_backlight_stats[0] = -stage;
 }
 
+// The four power GPIOs as outputs at the stock active level (high): no visible
+// change while the bootloader's backlight is already on, and the pins are ours
+// from here on. Mux stays "gpio" (function 0), drive 2 mA, pull-down as stock.
+bool configurePowerPins() {
+    if (!gTlmmVa) return false;
+    for (const BacklightPin &pin : kPins) {
+        const uint32_t ctl = pinCtl(pin);
+        gTlmmVa[ctl / 4u] = (gTlmmVa[ctl / 4u] & ~(kPinMuxBits | kPinDriveBits | kPinPullBits)) |
+                             kPinPullDown | kPinOutputEnable;
+        __asm__ volatile("dsb sy" ::: "memory");
+        gTlmmVa[(ctl + 4u) / 4u] = kPinOutBit;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    return true;
+}
+
 }  // namespace
 
 class Tb371fcBacklight : public IOService {
@@ -114,22 +130,6 @@ class Tb371fcBacklight : public IOService {
 
     static inline const OSMetaClass *gAppleClass = nullptr;
     static const OSMetaClass *appleMetaClass(const OSMetaClassBase *) { return gAppleClass; }
-
-    // The four power GPIOs as outputs at the stock active level (high): no visible
-    // change while the bootloader's backlight is already on, and the pins are ours
-    // from here on. Mux stays "gpio" (function 0), drive 2 mA, pull-down as stock.
-    bool configurePins() {
-        if (!gTlmmVa) return false;
-        for (const BacklightPin &pin : kPins) {
-            const uint32_t ctl = pinCtl(pin);
-            gTlmmVa[ctl / 4u] = (gTlmmVa[ctl / 4u] & ~(kPinMuxBits | kPinDriveBits | kPinPullBits)) |
-                                 kPinPullDown | kPinOutputEnable;
-            __asm__ volatile("dsb sy" ::: "memory");
-            gTlmmVa[(ctl + 4u) / 4u] = kPinOutBit;
-            __asm__ volatile("dsb sy" ::: "memory");
-        }
-        return true;
-    }
 
     bool applyHardware(uint32_t value) {
         if (!gTlmmVa) return false;
@@ -349,7 +349,7 @@ extern "C" void j716f_backlight_probe(void) {
     }
     j716f_backlight_stats[0] = 1;
 
-    if (!configurePins()) {
+    if (!configurePowerPins()) {
         failStage(2, -5);
         return;
     }
