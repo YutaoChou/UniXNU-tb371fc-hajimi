@@ -28,6 +28,7 @@ extern void j716f_battery_snapshot(char *out, size_t cap) __attribute__((weak_im
 extern void j716f_gpu_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern int j716f_proc_list(char *out, int cap, const char *match) __attribute__((weak_import));
 extern void j716f_dpu_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern void j716f_backlight_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
 
 extern volatile uint32_t armcpu_smp_running __attribute__((weak_import));
@@ -760,9 +761,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-J716F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime ps cpufreq battery gpu dpu wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime ps cpufreq battery gpu dpu bl wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status ps [text] cpufreq battery gpu dpu wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status ps [text] cpufreq battery gpu dpu bl wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint32_t cpus = &armcpu_smp_running ? armcpu_smp_running : 0u;
         const uint32_t edge = &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0u;
@@ -1050,6 +1051,16 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(dbuf);
         } else {
             s.reply.writeStr("[usb] DPU: unavailable\r\n");
+        }
+    } else if (strEq(raw, "bl") || strEq(raw, "backlight.status")) {
+        /* Backlight service: stage, impersonation, last level/goal, and the setProperties trace. */
+        static char blbuf[4096];
+        if (&j716f_backlight_snapshot) {
+            blbuf[0] = '\0';
+            j716f_backlight_snapshot(blbuf, sizeof(blbuf));
+            s.reply.writeStr(blbuf);
+        } else {
+            s.reply.writeStr("[usb] BACKLIGHT: unavailable\r\n");
         }
     } else if (strEq(raw, "wifi") || strEq(raw, "wifi.status")) {
         if (&j716f_wifi_snapshot && &tb371_wifi_stats && tb371_wifi_stats[0] != 0u) {
