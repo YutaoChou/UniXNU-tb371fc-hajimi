@@ -670,6 +670,7 @@ def main() -> None:
     keystore_src = ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp'
     board_display_src = ROOT / 'kits/j716f/display/J716fLegacyDisplayProbe.cpp'
     board_keystore_src = ROOT / 'kits/j716f/display/J716fKeyStoreProbe.cpp'
+    board_dpu_src = ROOT / 'kits/j716f/display/J716fDpuScanout.cpp'
     input_dir = ROOT / 'kits/j716f/input'
     hid_src = input_dir / 'NativeHidInput.cpp'
     board_hid_src = input_dir / 'J716fHidInputProbe.cpp'
@@ -766,6 +767,7 @@ def main() -> None:
         keystore_src,
         board_display_src,
         board_keystore_src,
+        board_dpu_src,
         hid_src,
         board_hid_src,
         touch_state_src,
@@ -979,6 +981,7 @@ def main() -> None:
     # 6. Compile J716F display, keystore, HID, touch, and button drivers
     board_display_obj = OUT / 'J716fLegacyDisplayProbe.o'
     board_keystore_obj = OUT / 'J716fKeyStoreProbe.o'
+    board_dpu_obj = OUT / 'J716fDpuScanout.o'
     board_hid_obj = OUT / 'J716fHidInputProbe.o'
     touch_state_obj = OUT / 'J716fTouchState.o'
     touch_probe_obj = OUT / 'J716fTouchProbe.o'
@@ -1143,6 +1146,9 @@ def main() -> None:
 
     compile_cxx_from_record(record, board_display_src, board_display_obj, [], allow_warnings=False)
     compile_cxx_from_record(record, board_keystore_src, board_keystore_obj, [], allow_warnings=False)
+    # The direct-scanout mapper: the SM8250 DPU/SMMU code upstream hardware-verified on TB-J716F. Over the display
+    # probe's weak stubs the linker prefers these strong native_ufs_dpu_map/native_ufs_dpu_state definitions.
+    compile_cxx_from_record(record, board_dpu_src, board_dpu_obj, ['-I', str(board_display_src.parent)], allow_warnings=False)
     compile_cxx_from_record(record, board_hid_src, board_hid_obj, ['-I', str(input_dir)], allow_warnings=False)
     compile_cxx_from_record(record, touch_state_src, touch_state_obj, ['-I', str(input_dir)], allow_warnings=False)
     compile_cxx_from_record(record, touch_probe_src, touch_probe_obj, ['-I', str(input_dir)], allow_warnings=True)
@@ -1362,6 +1368,7 @@ def main() -> None:
         bindings_obj,
         board_display_obj,
         board_keystore_obj,
+        board_dpu_obj,
         board_hid_obj,
         touch_state_obj,
         touch_probe_obj,
@@ -1408,6 +1415,7 @@ def main() -> None:
         keystore_src,
         board_display_src,
         board_keystore_src,
+        board_dpu_src,
         hid_src,
         board_hid_src,
         touch_state_src,

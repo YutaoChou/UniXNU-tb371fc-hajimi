@@ -329,6 +329,7 @@ void native_legacy_display_late_probe(void) {
   j716f_cpufreq_probe();
   j716f_battery_probe();
   j716f_gpu_probe();
+  j716f_dpu_probe();
   tb371fc_wifi_probe();
   if (&j716f_wifi_init) j716f_wifi_init();
   tb371fc_smartpa_probe();
@@ -494,6 +495,7 @@ __attribute__((weak)) bool native_adreno_fences(uint32_t *, uint32_t *) { return
 __attribute__((weak)) bool native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *) {
   return false;
 }
+extern "C" void j716f_dpu_probe(void);
 __attribute__((weak)) uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, unsigned) {
   return 0;
 }
