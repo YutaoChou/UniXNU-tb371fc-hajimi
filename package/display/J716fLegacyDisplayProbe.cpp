@@ -42,6 +42,8 @@ extern "C" void j716f_buttons_probe(void);
 extern "C" void j716f_cpufreq_probe(void);
 extern "C" void j716f_battery_probe(void);
 extern "C" void j716f_gpu_probe(void);
+extern "C" void j716f_dpu_probe(void);
+extern "C" void j716f_backlight_probe(void);
 extern "C" void tb371fc_wifi_probe(void);
 extern "C" void j716f_wifi_init(void) __attribute__((weak_import));
 extern "C" void tb371fc_smartpa_probe(void);
@@ -496,8 +498,6 @@ __attribute__((weak)) bool native_adreno_fences(uint32_t *, uint32_t *) { return
 __attribute__((weak)) bool native_adreno_fences_detail(uint32_t *, uint32_t *, uint32_t *) {
   return false;
 }
-extern "C" void j716f_dpu_probe(void);
-extern "C" void j716f_backlight_probe(void);
 __attribute__((weak)) uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, unsigned) {
   return 0;
 }

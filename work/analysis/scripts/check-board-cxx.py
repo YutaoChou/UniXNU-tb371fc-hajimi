@@ -44,6 +44,9 @@ TARGETS = (
     ("package/display/J716fDpuScanout.cpp", ["-I", "package/display"], DPU_STUBBED),
 )
 
+# Too IOKit-heavy to parse against the stubs; checked for declaration order only.
+TEXT_CHECKED = ("package/display/J716fLegacyDisplayProbe.cpp",)
+
 
 def check(relative: str, extra: list[str], stubbed: tuple[str, ...]) -> list[str]:
     source = ROOT / relative
@@ -64,6 +67,42 @@ def check(relative: str, extra: list[str], stubbed: tuple[str, ...]) -> list[str
     return [f"{relative}: {line.replace(str(unit), relative)}" for line in lines]
 
 
+def check_declaration_order(relative: str) -> list[str]:
+    """Report calls whose declaration appears later in the same file.
+
+    J716fLegacyDisplayProbe.cpp is too IOKit-heavy to parse against stubs, and on
+    run 51588377025 it failed with "use of undeclared identifier
+    j716f_dpu_probe" because the probe chain at the top of the file called two
+    functions declared near the bottom. That shape is cheap to catch by text:
+    for every `extern "C"` function the file declares, a call site above the
+    declaration is a compile error.
+    """
+    source = ROOT / relative
+    if not source.is_file():
+        return []
+    lines = source.read_text().splitlines()
+    problems: list[str] = []
+    declared: dict[str, int] = {}
+    for number, line in enumerate(lines, start=1):
+        match = re.search(r'extern\s+"C"[^;]*?\b(j716f_\w+|tb371fc_\w+)\s*\(', line)
+        if match:
+            declared.setdefault(match.group(1), number)
+    for number, line in enumerate(lines, start=1):
+        if line.lstrip().startswith("//") or "extern" in line:
+            continue
+        for name, at in declared.items():
+            if number >= at:
+                continue
+            # Only a bare call counts: `name(` with no return type in front.
+            if re.search(rf"(?<![\w:>]){re.escape(name)}\s*\(", line) and not re.search(
+                rf"\b(void|bool|int|uint\w*|extern)\s+{re.escape(name)}", line
+            ):
+                problems.append(
+                    f"{relative}:{number}: {name}() is called before its declaration on line {at}"
+                )
+    return problems
+
+
 def main() -> int:
     if not Path(CLANG).exists():
         print("SKIP (no clang++)")
@@ -74,6 +113,11 @@ def main() -> int:
         problems.extend(found)
         if not found:
             print(f"OK {relative}")
+    for relative in TEXT_CHECKED:
+        found = check_declaration_order(relative)
+        problems.extend(found)
+        if not found:
+            print(f"OK {relative} (declaration order)")
     for problem in problems:
         print(problem)
     return 1 if problems else 0
