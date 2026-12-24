@@ -941,6 +941,11 @@ errno_t controlConnect(kern_ctl_ref, sockaddr_ctl *address, void **information) 
 // the module prints nothing when it refuses a request: on the first hardware run (2026-12-24) the station authenticated and
 // then retried until the 30 s join deadline without one line saying why. The lines below follow each connection request, every
 // refused reply and the events that decide a join. Payloads (keys, EAPOL, frames) are never logged.
+//
+// The board must parse the few fields itself: the module build renames every module-internal symbol to _tb371w* for namespace
+// isolation (only the nw_wifi_* boundary keeps its name), so nw_control_decode and friends do not exist here under their own
+// names. The wire layout is include/nw_control.h's: magic NWC1 at +0, kind at +6, operation at +8, length at +16, status at +20,
+// then TLV records (u16 attribute, u16 span including the 4-byte record header, zero-padded to 4).
 static const char *controlOperationName(unsigned operation) {
     switch (operation) {
     case NW_CONTROL_INFO: return "info";
@@ -965,28 +970,48 @@ static const char *controlOperationName(unsigned operation) {
     default: return "other";
     }
 }
-static bool controlRequestLogged(unsigned operation) {
-    return operation == NW_CONTROL_AUTHENTICATE || operation == NW_CONTROL_ASSOCIATE ||
-           operation == NW_CONTROL_DEAUTHENTICATE || operation == NW_CONTROL_REPORT_RESULT;
+static uint16_t controlRead16(const uint8_t *p) { return static_cast<uint16_t>(p[0] | p[1] << 8); }
+static uint32_t controlRead32(const uint8_t *p) {
+    return static_cast<uint32_t>(p[0]) | static_cast<uint32_t>(p[1]) << 8 | static_cast<uint32_t>(p[2]) << 16 |
+           static_cast<uint32_t>(p[3]) << 24;
 }
-// What the supplicant asked for: the station's address and name, the channel, and the ciphers and key management of an association.
-static void logControlRequest(const uint8_t *bytes, size_t length) {
-    nw_control_view view;
-    if (nw_control_decode(bytes, length, &view) || view.header.kind != NW_CONTROL_REQUEST) return;
-    const unsigned operation = view.header.operation;
-    if (!controlRequestLogged(operation)) return;
+// Header fields of one control message; false when the buffer is not one (short, wrong magic, or truncated length).
+static bool controlHeader(const uint8_t *p, size_t length, unsigned *kind, unsigned *operation, int *status) {
+    if (length < 40 || controlRead32(p) != 0x3143574eu) return false;  // NW_CONTROL_MAGIC
+    const uint32_t declared = controlRead32(p + 16);
+    if (declared > length) return false;
+    *kind = controlRead16(p + 6);
+    *operation = controlRead16(p + 8);
+    *status = static_cast<int32_t>(controlRead32(p + 20));
+    return true;
+}
+static const uint8_t *controlAttribute(const uint8_t *p, size_t length, unsigned attribute, size_t *size) {
+    size_t at = 40;
+    while (at + 4 <= length) {
+        const unsigned id = controlRead16(p + at);
+        const unsigned span = controlRead16(p + at + 2);
+        if (span < 4 || at + span > length) return nullptr;
+        if (id == attribute) { *size = span - 4; return p + at + 4; }
+        at += (span + 3) & ~(size_t)3u;
+    }
+    return nullptr;
+}
+static uint32_t controlU32(const uint8_t *p, size_t length, unsigned attribute, uint32_t fallback) {
+    size_t n = 0;
+    const uint8_t *v = controlAttribute(p, length, attribute, &n);
+    return v && n >= 4 ? controlRead32(v) : fallback;
+}
+// What the supplicant asked for: the station's address, its name, the channel, and the ciphers and key management of a join.
+static void logControlRequest(const uint8_t *p, size_t length) {
+    unsigned kind = 0, operation = 0;
+    int status = 0;
+    if (!controlHeader(p, length, &kind, &operation, &status) || kind != NW_CONTROL_REQUEST) return;
+    if (operation != NW_CONTROL_AUTHENTICATE && operation != NW_CONTROL_ASSOCIATE &&
+        operation != NW_CONTROL_DEAUTHENTICATE && operation != NW_CONTROL_REPORT_RESULT) return;
     size_t ssidLength = 0, ieLength = 0, bssidLength = 0;
-    const uint8_t *bssid = static_cast<const uint8_t *>(nw_control_get(&view, NW_CONTROL_ATTR_BSSID, &bssidLength));
-    const uint8_t *ssid = static_cast<const uint8_t *>(nw_control_get(&view, NW_CONTROL_ATTR_SSID, &ssidLength));
-    (void)nw_control_get(&view, NW_CONTROL_ATTR_IE, &ieLength);
-    uint32_t frequency = 0, pairwise = 0, group = 0, akm = 0, mfp = 0, status = 0, reason = 0;
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_FREQUENCY, &frequency);
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_PAIRWISE_CIPHER, &pairwise);
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_GROUP_CIPHER, &group);
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_AKM, &akm);
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_MFP, &mfp);
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_STATUS_CODE, &status);
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_REASON, &reason);
+    const uint8_t *bssid = controlAttribute(p, length, NW_CONTROL_ATTR_BSSID, &bssidLength);
+    const uint8_t *ssid = controlAttribute(p, length, NW_CONTROL_ATTR_SSID, &ssidLength);
+    (void)controlAttribute(p, length, NW_CONTROL_ATTR_IE, &ieLength);
     char name[33] = "";
     if (ssid && ssidLength <= 32) {
         memcpy(name, ssid, ssidLength);
@@ -997,14 +1022,16 @@ static void logControlRequest(const uint8_t *bytes, size_t length) {
                         "group %08x akm %08x mfp %u status %u reason %u",
                     controlOperationName(operation), hasBssid ? bssid[0] : 0u, hasBssid ? bssid[1] : 0u,
                     hasBssid ? bssid[2] : 0u, hasBssid ? bssid[3] : 0u, hasBssid ? bssid[4] : 0u, hasBssid ? bssid[5] : 0u,
-                    name, frequency, ieLength, pairwise, group, akm, mfp, status, reason);
+                    name, controlU32(p, length, NW_CONTROL_ATTR_FREQUENCY, 0), ieLength,
+                    controlU32(p, length, NW_CONTROL_ATTR_PAIRWISE_CIPHER, 0), controlU32(p, length, NW_CONTROL_ATTR_GROUP_CIPHER, 0),
+                    controlU32(p, length, NW_CONTROL_ATTR_AKM, 0), controlU32(p, length, NW_CONTROL_ATTR_MFP, 0),
+                    controlU32(p, length, NW_CONTROL_ATTR_STATUS_CODE, 0), controlU32(p, length, NW_CONTROL_ATTR_REASON, 0));
 }
 // Replies with a refusal (and every connection reply) and the events that decide a join, with the module's status.
-static void logControlMessage(const void *bytes, size_t length) {
-    nw_control_view view;
-    if (nw_control_decode(bytes, length, &view)) return;
-    const unsigned kind = view.header.kind, operation = view.header.operation;
-    const int status = view.header.status;
+static void logControlMessage(const uint8_t *p, size_t length) {
+    unsigned kind = 0, operation = 0;
+    int status = 0;
+    if (!controlHeader(p, length, &kind, &operation, &status)) return;
     if (kind == NW_CONTROL_REPLY) {
         if (status == NW_CONTROL_OK && operation != NW_CONTROL_AUTHENTICATE && operation != NW_CONTROL_ASSOCIATE &&
             operation != NW_CONTROL_DEAUTHENTICATE && operation != NW_CONTROL_SET_KEY && operation != NW_CONTROL_SET_PORT) return;
@@ -1018,12 +1045,10 @@ static void logControlMessage(const void *bytes, size_t length) {
     } else {
         return;
     }
-    uint32_t code = 0, reason = 0, authorized = 0;
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_STATUS_CODE, &code);
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_REASON, &reason);
-    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_AUTHORIZED, &authorized);
     tb371_wifi_logf(6, "wifi-ctl: %s %s: status %u code %u reason %u authorized %u",
-                    kind == NW_CONTROL_REPLY ? "reply" : "event", controlOperationName(operation), status, code, reason, authorized);
+                    kind == NW_CONTROL_REPLY ? "reply" : "event", controlOperationName(operation),
+                    static_cast<unsigned>(status < 0 ? 0 : status), controlU32(p, length, NW_CONTROL_ATTR_STATUS_CODE, 0),
+                    controlU32(p, length, NW_CONTROL_ATTR_REASON, 0), controlU32(p, length, NW_CONTROL_ATTR_AUTHORIZED, 0));
 }
 errno_t controlDisconnect(kern_ctl_ref, uint32_t, void *information) {
     if (!information) return 0;
@@ -1038,7 +1063,7 @@ errno_t controlReceive(kern_ctl_ref, uint32_t, void *information, mbuf_t packet,
     auto *owner = static_cast<ControlClient *>(information);
     const size_t length = mbuf_pkthdr_len(packet);
     uint8_t copy[1024];
-    if (length <= sizeof(copy) && mbuf_copydata(packet, 0, length, copy) == length) logControlRequest(copy, length);
+    if (length <= sizeof(copy) && mbuf_copydata(packet, 0, length, copy) == 0) logControlRequest(copy, length);
     const int status = nw_wifi_control_receive(owner->session, length, controlReadMbuf, packet);
     mbuf_freem(packet);
     return controlError(status);
@@ -1053,7 +1078,7 @@ errno_t controlGetOption(kern_ctl_ref, uint32_t, void *information, int option, 
     return 0;
 }
 int controlSend(void *, uint64_t session, const void *bytes, size_t length) {
-    logControlMessage(bytes, length);
+    logControlMessage(static_cast<const uint8_t *>(bytes), length);
     IOLockLock(gControlLock);
     const bool active = gControlClient && gControlClient->session == session;
     const uint32_t unit = active ? gControlClient->unit : 0;
