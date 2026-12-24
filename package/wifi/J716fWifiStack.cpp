@@ -937,6 +937,94 @@ errno_t controlConnect(kern_ctl_ref, sockaddr_ctl *address, void **information) 
     *information = owner;
     return 0;
 }
+// Why a join stalls. The association step runs over this channel (supplicant requests, module replies, module events) and
+// the module prints nothing when it refuses a request: on the first hardware run (2026-12-24) the station authenticated and
+// then retried until the 30 s join deadline without one line saying why. The lines below follow each connection request, every
+// refused reply and the events that decide a join. Payloads (keys, EAPOL, frames) are never logged.
+static const char *controlOperationName(unsigned operation) {
+    switch (operation) {
+    case NW_CONTROL_INFO: return "info";
+    case NW_CONTROL_SCAN: return "scan";
+    case NW_CONTROL_GET_BSS: return "get bss";
+    case NW_CONTROL_AUTHENTICATE: return "authenticate";
+    case NW_CONTROL_ASSOCIATE: return "associate";
+    case NW_CONTROL_DEAUTHENTICATE: return "deauthenticate";
+    case NW_CONTROL_SET_KEY: return "set key";
+    case NW_CONTROL_SET_PORT: return "set port";
+    case NW_CONTROL_TX_EAPOL: return "eapol";
+    case NW_CONTROL_SET_OPERSTATE: return "operstate";
+    case NW_CONTROL_REPORT_RESULT: return "report";
+    case NW_CONTROL_SEND_MGMT: return "mgmt";
+    case NW_CONTROL_AUTH_FRAME: return "auth frame";
+    case NW_CONTROL_ASSOC_RESULT: return "assoc result";
+    case NW_CONTROL_DISCONNECTED: return "disconnected";
+    case NW_CONTROL_JOIN_REQUEST: return "join";
+    case NW_CONTROL_DISCONNECT_REQUEST: return "disconnect request";
+    case NW_CONTROL_AUTH_TIMEOUT: return "auth timeout";
+    case NW_CONTROL_ASSOC_TIMEOUT: return "assoc timeout";
+    default: return "other";
+    }
+}
+static bool controlRequestLogged(unsigned operation) {
+    return operation == NW_CONTROL_AUTHENTICATE || operation == NW_CONTROL_ASSOCIATE ||
+           operation == NW_CONTROL_DEAUTHENTICATE || operation == NW_CONTROL_REPORT_RESULT;
+}
+// What the supplicant asked for: the station's address and name, the channel, and the ciphers and key management of an association.
+static void logControlRequest(const uint8_t *bytes, size_t length) {
+    nw_control_view view;
+    if (nw_control_decode(bytes, length, &view) || view.header.kind != NW_CONTROL_REQUEST) return;
+    const unsigned operation = view.header.operation;
+    if (!controlRequestLogged(operation)) return;
+    size_t ssidLength = 0, ieLength = 0, bssidLength = 0;
+    const uint8_t *bssid = static_cast<const uint8_t *>(nw_control_get(&view, NW_CONTROL_ATTR_BSSID, &bssidLength));
+    const uint8_t *ssid = static_cast<const uint8_t *>(nw_control_get(&view, NW_CONTROL_ATTR_SSID, &ssidLength));
+    (void)nw_control_get(&view, NW_CONTROL_ATTR_IE, &ieLength);
+    uint32_t frequency = 0, pairwise = 0, group = 0, akm = 0, mfp = 0, status = 0, reason = 0;
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_FREQUENCY, &frequency);
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_PAIRWISE_CIPHER, &pairwise);
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_GROUP_CIPHER, &group);
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_AKM, &akm);
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_MFP, &mfp);
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_STATUS_CODE, &status);
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_REASON, &reason);
+    char name[33] = "";
+    if (ssid && ssidLength <= 32) {
+        memcpy(name, ssid, ssidLength);
+        for (size_t i = 0; i < ssidLength; ++i) if (static_cast<unsigned char>(name[i]) < 0x20) name[i] = '?';
+    }
+    const bool hasBssid = bssid && bssidLength == 6;
+    tb371_wifi_logf(6, "wifi-ctl: %s request: bssid %02x:%02x:%02x:%02x:%02x:%02x ssid '%s' frequency %u ies %zu pairwise %08x "
+                        "group %08x akm %08x mfp %u status %u reason %u",
+                    controlOperationName(operation), hasBssid ? bssid[0] : 0u, hasBssid ? bssid[1] : 0u,
+                    hasBssid ? bssid[2] : 0u, hasBssid ? bssid[3] : 0u, hasBssid ? bssid[4] : 0u, hasBssid ? bssid[5] : 0u,
+                    name, frequency, ieLength, pairwise, group, akm, mfp, status, reason);
+}
+// Replies with a refusal (and every connection reply) and the events that decide a join, with the module's status.
+static void logControlMessage(const void *bytes, size_t length) {
+    nw_control_view view;
+    if (nw_control_decode(bytes, length, &view)) return;
+    const unsigned kind = view.header.kind, operation = view.header.operation;
+    const int status = view.header.status;
+    if (kind == NW_CONTROL_REPLY) {
+        if (status == NW_CONTROL_OK && operation != NW_CONTROL_AUTHENTICATE && operation != NW_CONTROL_ASSOCIATE &&
+            operation != NW_CONTROL_DEAUTHENTICATE && operation != NW_CONTROL_SET_KEY && operation != NW_CONTROL_SET_PORT) return;
+    } else if (kind == NW_CONTROL_EVENT) {
+        switch (operation) {
+        case NW_CONTROL_AUTH_FRAME: case NW_CONTROL_ASSOC_RESULT: case NW_CONTROL_DISCONNECTED:
+        case NW_CONTROL_JOIN_REQUEST: case NW_CONTROL_DISCONNECT_REQUEST:
+        case NW_CONTROL_AUTH_TIMEOUT: case NW_CONTROL_ASSOC_TIMEOUT: break;
+        default: return;
+        }
+    } else {
+        return;
+    }
+    uint32_t code = 0, reason = 0, authorized = 0;
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_STATUS_CODE, &code);
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_REASON, &reason);
+    (void)nw_control_get_u32(&view, NW_CONTROL_ATTR_AUTHORIZED, &authorized);
+    tb371_wifi_logf(6, "wifi-ctl: %s %s: status %u code %u reason %u authorized %u",
+                    kind == NW_CONTROL_REPLY ? "reply" : "event", controlOperationName(operation), status, code, reason, authorized);
+}
 errno_t controlDisconnect(kern_ctl_ref, uint32_t, void *information) {
     if (!information) return 0;
     auto *owner = static_cast<ControlClient *>(information);
@@ -948,7 +1036,10 @@ errno_t controlDisconnect(kern_ctl_ref, uint32_t, void *information) {
 int controlReadMbuf(void *source, void *destination, size_t length) {return mbuf_copydata(static_cast<mbuf_t>(source), 0, length, destination);}
 errno_t controlReceive(kern_ctl_ref, uint32_t, void *information, mbuf_t packet, int) {
     auto *owner = static_cast<ControlClient *>(information);
-    const int status = nw_wifi_control_receive(owner->session, mbuf_pkthdr_len(packet), controlReadMbuf, packet);
+    const size_t length = mbuf_pkthdr_len(packet);
+    uint8_t copy[1024];
+    if (length <= sizeof(copy) && mbuf_copydata(packet, 0, length, copy) == length) logControlRequest(copy, length);
+    const int status = nw_wifi_control_receive(owner->session, length, controlReadMbuf, packet);
     mbuf_freem(packet);
     return controlError(status);
 }
@@ -962,6 +1053,7 @@ errno_t controlGetOption(kern_ctl_ref, uint32_t, void *information, int option, 
     return 0;
 }
 int controlSend(void *, uint64_t session, const void *bytes, size_t length) {
+    logControlMessage(bytes, length);
     IOLockLock(gControlLock);
     const bool active = gControlClient && gControlClient->session == session;
     const uint32_t unit = active ? gControlClient->unit : 0;

@@ -1,10 +1,11 @@
 diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -2136,6 +2136,118 @@
+@@ -2135,7 +2135,191 @@
+ 	}
  	proc_unlock(p);
  }
- 
++
 +/*
 + * J716F: name a respawn storm. Every process exit is counted per p_comm in a small table. A name reaching 8, 64, 128, 256 ...
 + * exits is reported with its last exit status, exit reason namespace/code and parent; every 1024 exits the six busiest names
@@ -53,7 +54,7 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +		code = p->p_exit_reason->osr_code;
 +	}
 +	strlcpy(name, p->p_comm, sizeof(name));
-+
+ 
 +	lck_spin_lock(&j716f_churn_lock);
 +	total = ++j716f_churn_total;
 +	for (int i = 0; i < J716F_CHURN_SLOTS; i++) {
@@ -117,10 +118,82 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +	}
 +}
 +
++/*
++ * J716F: the live process table for the debug console (`ps [text]`): a "pid name" line for every process whose name holds the
++ * text (every process without one). Names are copied under the list lock and formatted after it is dropped; one caller at a time.
++ * At most J716F_PS_MAX processes are listed.
++ */
++#define J716F_PS_MAX 1024
++struct j716f_ps_row {
++	int     pid;
++	char    name[MAXCOMLEN + 1];
++};
++static struct j716f_ps_row j716f_ps[J716F_PS_MAX];
++static LCK_MTX_DECLARE(j716f_ps_lock, &j716f_churn_grp);
++
++static bool
++j716f_ps_holds(const char *name, const char *text)
++{
++	if (!*text) {
++		return true;
++	}
++	for (; *name; name++) {
++		const char *a = name;
++		const char *b = text;
++		while (*a && *b && *a == *b) {
++			a++;
++			b++;
++		}
++		if (!*b) {
++			return true;
++		}
++	}
++	return false;
++}
++
++int
++j716f_proc_list(char *out, int cap, const char *match)
++{
++	struct proc *p;
++	unsigned count = 0;
++	size_t at = 0, room;
++
++	if (!out || cap < 64) {
++		return 0;
++	}
++	room = (size_t)cap;
++	lck_mtx_lock(&j716f_ps_lock);
++	proc_list_lock();
++	LIST_FOREACH(p, &allproc, p_list) {
++		if (count == J716F_PS_MAX) {
++			break;
++		}
++		j716f_ps[count].pid = (int)proc_getpid(p);
++		strlcpy(j716f_ps[count].name, p->p_comm, MAXCOMLEN + 1);
++		count++;
++	}
++	proc_list_unlock();
++	match = match ? match : "";
++	for (unsigned i = 0; i < count && room > 48; i++) {
++		if (!j716f_ps_holds(j716f_ps[i].name, match)) {
++			continue;
++		}
++		int len = snprintf(out + at, room, "%d %s\n", j716f_ps[i].pid, j716f_ps[i].name);
++		if (len < 0 || (size_t)len >= room) {
++			break;
++		}
++		at += (size_t)len;
++		room -= (size_t)len;
++	}
++	lck_mtx_unlock(&j716f_ps_lock);
++	out[at] = 0;
++	return (int)at;
++}
++
  void
  proc_exit(proc_t p)
  {
-@@ -2192,6 +2304,7 @@
+@@ -2192,6 +2376,7 @@
  	proc_unlock(p);
  	pid = proc_getpid(p);
  	exitval = p->p_xstat;

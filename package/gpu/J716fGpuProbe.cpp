@@ -1166,7 +1166,9 @@ void publishA650MetalAccelerator() {
         /* Upstream J716F's list continues with the apps that draw with Metal; Camera and SpringBoardEducation
          * and MobileSMS were refused on TB371FC (IOUC AGXDeviceUserClient failed MACF). */
         "PhotosUIService,Spotlight,MobileNotes,MobileTimer,MobileCal,Weather,Files,Maps,Books,Music,Tips,"
-        "Reminders,Contacts,Shortcuts,Camera,SpringBoardEducation,MobileSMS");
+        "Reminders,Contacts,Shortcuts,Camera,SpringBoardEducation,MobileSMS,"
+        /* The keyboard (InputUI, refused on combined-9; kbd beside it) draws its candidate bar with Metal. */
+        "InputUI,kbd");
     if (!accel->attach(IOService::getPlatform())) {
         accel->release();
         snprintf(row, cap, "METAL attach_err");
