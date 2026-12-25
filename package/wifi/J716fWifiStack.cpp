@@ -1018,14 +1018,15 @@ static void logControlRequest(const uint8_t *p, size_t length) {
         for (size_t i = 0; i < ssidLength; ++i) if (static_cast<unsigned char>(name[i]) < 0x20) name[i] = '?';
     }
     const bool hasBssid = bssid && bssidLength == 6;
-    tb371_wifi_logf(6, "wifi-ctl: %s request: bssid %02x:%02x:%02x:%02x:%02x:%02x ssid '%s' frequency %u ies %zu pairwise %08x "
-                        "group %08x akm %08x mfp %u status %u reason %u",
+    // Compact on purpose: the kernel log ring cuts around 128 chars and the first flash lost
+    // pairwise/akm to that cut ("ies 35 pairwise 0" then nothing). Every crypto field must survive.
+    tb371_wifi_logf(6, "wifi-ctl: req %s %02x:%02x:%02x:%02x:%02x:%02x '%s' f=%u ies=%zu pw=%08x gr=%08x akm=%08x mfp=%u st=%u",
                     controlOperationName(operation), hasBssid ? bssid[0] : 0u, hasBssid ? bssid[1] : 0u,
                     hasBssid ? bssid[2] : 0u, hasBssid ? bssid[3] : 0u, hasBssid ? bssid[4] : 0u, hasBssid ? bssid[5] : 0u,
                     name, controlU32(p, length, NW_CONTROL_ATTR_FREQUENCY, 0), ieLength,
                     controlU32(p, length, NW_CONTROL_ATTR_PAIRWISE_CIPHER, 0), controlU32(p, length, NW_CONTROL_ATTR_GROUP_CIPHER, 0),
                     controlU32(p, length, NW_CONTROL_ATTR_AKM, 0), controlU32(p, length, NW_CONTROL_ATTR_MFP, 0),
-                    controlU32(p, length, NW_CONTROL_ATTR_STATUS_CODE, 0), controlU32(p, length, NW_CONTROL_ATTR_REASON, 0));
+                    controlU32(p, length, NW_CONTROL_ATTR_STATUS_CODE, 0));
 }
 // Replies with a refusal (and every connection reply) and the events that decide a join, with the module's status.
 static void logControlMessage(const uint8_t *p, size_t length) {
@@ -1066,6 +1067,11 @@ errno_t controlReceive(kern_ctl_ref, uint32_t, void *information, mbuf_t packet,
     if (length <= sizeof(copy) && mbuf_copydata(packet, 0, length, copy) == 0) logControlRequest(copy, length);
     const int status = nw_wifi_control_receive(owner->session, length, controlReadMbuf, packet);
     mbuf_freem(packet);
+    // A rejection here drops the request with no reply: the supplicant's synchronous send() fails
+    // (EWOULDBLOCK/EINVAL/ESTALE) and it walks to the next BSS within milliseconds. That is exactly
+    // the shape of the first join's 14 dropped associates, so log every rejection with the module's
+    // status (2=BUSY rx_full, 1=INVALID malformed, 10=STALE session, 3=NOT_READY).
+    if (status) tb371_wifi_logf(5, "wifi-ctl: request dropped: module status %d (2=queue full 1=malformed 10=stale 3=closed)", status);
     return controlError(status);
 }
 void controlReceived(kern_ctl_ref, uint32_t, void *information, int) {nw_wifi_control_writable(static_cast<ControlClient *>(information)->session);}
@@ -1176,6 +1182,21 @@ void snapState(char *out, size_t cap, size_t &at) {
             tb371_wifi_stack[4], tb371_wifi_stack[5], tb371_wifi_stack[6], tb371_wifi_stack[7], tb371_wifi_stack[8], tb371_wifi_stack[15]);
     snapAdd(out, cap, at, "[usb] WIFI net: stage %u scans %u bss %u frames %u beacons %u err %d\r\n", nw_wifi_stats.stage,
             nw_wifi_stats.scans, nw_wifi_stats.bss_seen, nw_wifi_stats.frames, nw_wifi_stats.beacons, nw_wifi_stats.last_err);
+    {
+        // The supplicant's RPCs can be dropped before dispatch (rx_full / malformed / stale session) and the
+        // synchronous client only sees a failed send(); on the first join every associate was dropped exactly
+        // this way (c11: 14 associate requests, zero replies). The counters name the reason.
+        nw_control_stats control{};
+        nw_wifi_control_stats_get(&control);
+        snapAdd(out, cap, at, "[usb] WIFI ctl: acc %llu disp %llu rep %llu ev %llu mal %llu stale %llu rxfull %llu txfull %llu\r\n",
+                static_cast<unsigned long long>(control.accepted), static_cast<unsigned long long>(control.dispatched),
+                static_cast<unsigned long long>(control.replies), static_cast<unsigned long long>(control.events),
+                static_cast<unsigned long long>(control.malformed), static_cast<unsigned long long>(control.stale_sessions),
+                static_cast<unsigned long long>(control.rx_full), static_cast<unsigned long long>(control.tx_full));
+        snapAdd(out, cap, at, "[usb] WIFI ctlq: rx %u/%zu tx %u/%zu last %u/%u sess %llu\r\n",
+                control.rx_items, control.rx_bytes, control.tx_items, control.tx_bytes, control.last_operation,
+                control.last_status, static_cast<unsigned long long>(control.active_session));
+    }
     if (&tb371_wifi_cmddb && tb371_wifi_cmddb[0]) snapAdd(out, cap, at, "[usb] WIFI cmddb: %.640s\r\n", tb371_wifi_cmddb);
     if (&tb371_wifi_rail_rc)
         snapAdd(out, cap, at, "[usb] WIFI rails: smpa4 %d smpa6 %d smpa5 %d smpc8 %d ldoc5 %d | rfclka1 %d rfclka3 %d lnbclka2 %d lnbclka3 %d\r\n",

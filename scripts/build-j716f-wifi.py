@@ -133,6 +133,20 @@ if module_fetch.is_file():
         print('build-j716f-wifi: patched the module fetch script to fetch a moved locked ref by commit')
     if fixed != text:
         module_fetch.write_text(fixed)
+# The control worker drains 16 items per 2 ms batch; while a dispatch stalls it (scan/associate under
+# the wiphy lock) the supplicant's rapid BSS walk (auth+assoc+get_bss per candidate, several walks per
+# join) overflows the 128-item/256 KiB receive queue and nw_wifi_control_receive drops requests with
+# no reply at all (first TB371FC join: 14 associate requests, zero processed). Absorb the burst.
+module_queue = MODULE / 'src/nw_control.c'
+if module_queue.is_file():
+    text = module_queue.read_text()
+    fixed = text.replace('#define RX_LIMIT (256u * 1024u)', '#define RX_LIMIT (1024u * 1024u)')
+    fixed = fixed.replace('#define ITEM_LIMIT 128u', '#define ITEM_LIMIT 512u')
+    if fixed != text:
+        require('#define ITEM_LIMIT 512u' in fixed and 'RX_LIMIT (1024u * 1024u)' in fixed,
+                'nw_control.c: queue limit replacement did not apply cleanly')
+        module_queue.write_text(fixed)
+        print('build-j716f-wifi: raised the control receive queue (items 128->512, bytes 256 KiB->1 MiB)')
 run(['bash', MODULE / 'tools/fetch-sources.sh'])
 require((ATH11K / 'pci.c').is_file(), f'{ATH11K}/pci.c missing: the module checkout has no ath11k (tools/fetch-sources.sh)')
 OUT.mkdir(parents=True, exist_ok=True)
