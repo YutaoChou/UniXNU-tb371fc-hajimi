@@ -41,7 +41,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/Ath12kWifi
-          ref: main
+          # xpad: pinned to the same revision as the kernel module (UniXNU core
+          # 07f0916 components.toml). main added NW_CONTROL_ATTR_WPA_VERSIONS (id 47)
+          # to sheng_associate; the pinned module's decoder stops at COUNT=46 and
+          # drops every associate request as malformed (combined-12: mal=25, auth OK).
+          ref: 28de7b91d7a880682b777e0e3564245a99dbc3f5
           path: Ath12kWifi
 
       - name: Select Python 3.12
