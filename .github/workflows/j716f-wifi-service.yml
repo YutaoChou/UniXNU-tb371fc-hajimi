@@ -151,6 +151,21 @@ jobs:
           subprocess.run(["git", "-C", str(d), "fetch", "--depth=1", "--filter=blob:none", "origin", lock["commit"]], check=True)
           subprocess.run(["git", "-C", str(d), "checkout", "--detach", "FETCH_HEAD"], check=True)
           PY
+          # xpad: the pinned module's fetch-sources.py passes the locked paths with their
+          # leading slash to 'git sparse-checkout add', which this git rejects; backport
+          # the upstream fix (strip slashes + --skip-checks) before running it.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("tools/fetch-sources.py")
+          text = p.read_text()
+          old = 'subprocess.run(["git", "-C", str(directory), "sparse-checkout", "add", *source["paths"]], check=True)'
+          new = 'subprocess.run(["git", "-C", str(directory), "sparse-checkout", "add", "--skip-checks", *paths], check=True)'
+          if old in text:
+              p.write_text(text.replace(old, new))
+              print("patched fetch-sources.py sparse-checkout path handling")
+          elif new not in text:
+              raise SystemExit("fetch-sources.py sparse-checkout line not found")
+          PY
           python3 tools/fetch-sources.py
 
       - name: Build and sign TB371FC Wi-Fi supplicant service
