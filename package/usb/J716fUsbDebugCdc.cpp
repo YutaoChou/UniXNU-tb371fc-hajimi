@@ -93,6 +93,8 @@ extern void tb371fc_ktz8866_snapshot(char *buf, size_t cap) __attribute__((weak_
 extern int tb371fc_ktz8866_regs(char *buf, size_t cap) __attribute__((weak_import));
 extern int tb371fc_ktz8866_set(unsigned level) __attribute__((weak_import));
 extern int tb371fc_ktz8866_init_seq(unsigned force) __attribute__((weak_import));
+extern volatile uint32_t j716f_vsync_hz __attribute__((weak_import));
+extern IOReturn native_legacy_set_vsync_hz(unsigned hz) __attribute__((weak_import));
 
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_events = 0;
@@ -767,9 +769,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-J716F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime ps cat ls cpufreq battery gpu dpu bl wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime ps cat ls cpufreq battery gpu dpu bl vsync wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl [bl.regs | bl.level <0..1023> | bl.init] wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl [bl.regs | bl.level <0..1023> | bl.init] vsync [1..240] wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint32_t cpus = &armcpu_smp_running ? armcpu_smp_running : 0u;
         const uint32_t edge = &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0u;
@@ -1166,6 +1168,40 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             const int rc = tb371fc_ktz8866_init_seq(1u);
             snprintf(buf, sizeof(buf), "[usb] BLINIT: rc=%d (%s)\r\n", rc,
                      rc == 0 ? "both chips verified" : (rc == -3 ? "mismatch or chip failed" : "not taken"));
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "vsync") || strStarts(raw, "vsync ")) {
+        /* Runtime refresh pacing (60/120 Hz A/B without a reflash): bare "vsync" reports the vsync=<Hz> boot argument,
+         * the display probe's runtime override (j716f_vsync_hz, its strong native_legacy_refresh_hz hands it to
+         * startVsync and getRefreshAttributes until the next boot) and vsync-fixed; "vsync <1..240>" stores the
+         * override and applies it through the core's native_legacy_set_vsync_hz (gated on the display's work loop: the
+         * tick interval changes for the next deadline, an armed tick moves one full new interval out, and the family
+         * republishes the refresh properties the render server paces by). rc is that setter's IOReturn. */
+        const bool hasArg = strStarts(raw, "vsync ");
+        unsigned hz = 0;
+        bool ok1 = false;
+        if (hasArg) {
+            const char *p = raw + 6;
+            hz = parseUint(p, &ok1);
+        }
+        unsigned bootHz = 0u, fixed = 0u;
+        (void)PE_parse_boot_argn("vsync", &bootHz, sizeof(bootHz));
+        (void)PE_parse_boot_argn("vsync-fixed", &fixed, sizeof(fixed));
+        if (hasArg && (!ok1 || hz < 1u || hz > 240u)) {
+            s.reply.writeStr("[usb] usage: vsync [1..240]\r\n");
+        } else if (hasArg && (!&native_legacy_set_vsync_hz || !&j716f_vsync_hz)) {
+            s.reply.writeStr("[usb] VSYNC: not supported (core setter or probe override absent)\r\n");
+        } else if (hasArg) {
+            j716f_vsync_hz = hz;
+            const int rc = static_cast<int>(native_legacy_set_vsync_hz(hz));
+            snprintf(buf, sizeof(buf), "[usb] VSYNC: boot=%u rt=%u fixed=%u rc=%d (%s)\r\n",
+                     bootHz, j716f_vsync_hz, fixed, rc, rc == 0 ? "applied" : "rejected");
+            s.reply.writeStr(buf);
+        } else {
+            const bool runtime = (&native_legacy_set_vsync_hz && &j716f_vsync_hz);
+            snprintf(buf, sizeof(buf), "[usb] VSYNC: boot=%u rt=%u fixed=%u%s\r\n",
+                     bootHz, runtime ? j716f_vsync_hz : 0u, fixed,
+                     runtime ? "" : " (runtime pacing unavailable)");
             s.reply.writeStr(buf);
         }
     } else if (strEq(raw, "wifi") || strEq(raw, "wifi.status")) {

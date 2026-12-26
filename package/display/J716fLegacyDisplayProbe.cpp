@@ -163,6 +163,21 @@ void native_legacy_swap_stage(unsigned) {}
 
 void native_legacy_vsync_observed(unsigned, unsigned) {}
 
+// Runtime refresh pacing (the debug port's `vsync <Hz>` command, J716fUsbDebugCdc.cpp). Non-zero, this answer
+// replaces the vsync=<Hz> boot argument until the next boot: NativeLegacyDisplay.cpp reads it when startVsync()
+// creates the tick timer and every time getRefreshAttributes() reports the minimum refresh interval to the render
+// server, so 60/120 Hz A/B needs no reflash. Zero (the boot value): exactly the core's weak default, the boot
+// argument only. The strong definition overrides the core's weak one at the archive link, the same way the DPU
+// scanout's strong native_ufs_dpu_map overrides this probe's weak stub.
+volatile uint32_t j716f_vsync_hz = 0u;
+
+unsigned native_legacy_refresh_hz(void) {
+  if (j716f_vsync_hz != 0u) return j716f_vsync_hz;
+  unsigned hz = 0;
+  PE_parse_boot_argn("vsync", &hz, sizeof(hz));
+  return hz;
+}
+
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *,
                                             const void *) {
   if (accepted) {

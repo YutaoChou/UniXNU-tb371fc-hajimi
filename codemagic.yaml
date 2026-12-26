@@ -67,6 +67,19 @@ workflows:
           python3 "$DEVICE/scripts/patch-gopframebuffer-flip-retire.py" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
           grep -n "flip-retire\|fb-flip-retire\|flipRetired\|gpu timing" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" | cut -c1-150
 
+      - name: Add the runtime refresh pacing switch to the display's vsync tick
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          # vsync <Hz> on the debug port retunes the vsync tick (and the refresh properties the render server paces by)
+          # at runtime, so the 60/120 Hz pacing can be A/B'd without repacking: the J716F display probe answers
+          # native_legacy_refresh_hz with a runtime override and the core patch adds native_legacy_set_vsync_hz, which
+          # applies the new interval on the work loop and moves an armed tick one full new interval out. Each anchor
+          # must match the pinned revision exactly, like the flip-retire step above.
+          python3 "$DEVICE/scripts/patch-gopframebuffer-vsyncrt.py" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
+          grep -n "native_legacy_set_vsync_hz\|applyVsyncHz\|gVsyncTargetHz\|gVsyncDisplay" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" | cut -c1-150
+
       - name: Clone pinned uefi-j716f and apply TB371FC 2944x1840 patch
         script: |
           set -euo pipefail

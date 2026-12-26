@@ -99,6 +99,17 @@ jobs:
           python3 device/scripts/patch-gopframebuffer-flip-retire.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
           grep -n "flip-retire\|fb-flip-retire\|flipRetired\|gpu timing" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-150
 
+      - name: Add the runtime refresh pacing switch to the display's vsync tick
+        if: ${{ !inputs.check_only }}
+        run: |
+          # vsync <Hz> on the debug port retunes the vsync tick (and the refresh properties the render server paces by)
+          # at runtime, so the 60/120 Hz pacing can be A/B'd without repacking: the J716F display probe answers
+          # native_legacy_refresh_hz with a runtime override and the core patch adds native_legacy_set_vsync_hz, which
+          # applies the new interval on the work loop and moves an armed tick one full new interval out. Each anchor
+          # must match the pinned revision exactly, like the flip-retire step above.
+          python3 device/scripts/patch-gopframebuffer-vsyncrt.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+          grep -n "native_legacy_set_vsync_hz\|applyVsyncHz\|gVsyncTargetHz\|gVsyncDisplay" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-150
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Denis0x00/uefi-j716f
