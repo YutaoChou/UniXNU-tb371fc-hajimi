@@ -27,6 +27,8 @@ extern void j716f_cpufreq_snapshot(char *out, size_t cap) __attribute__((weak_im
 extern void j716f_battery_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_gpu_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern int j716f_proc_list(char *out, int cap, const char *match) __attribute__((weak_import));
+extern int j716f_file_read(const char *path, long long offset, char *out, int cap, long long *size) __attribute__((weak_import));
+extern int j716f_dir_list(const char *path, char *out, int cap) __attribute__((weak_import));
 extern void j716f_dpu_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_backlight_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern uint64_t sheng_cpu_idle_mach(int cpu) __attribute__((weak_import));
@@ -761,9 +763,9 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     if (strEq(raw, "ping")) {
         s.reply.writeStr("[usb] PONG TB-J716F\r\n");
     } else if (strEq(raw, "features")) {
-        s.reply.writeStr("FEATURES: ping help status info uptime ps cpufreq battery gpu dpu bl wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
+        s.reply.writeStr("FEATURES: ping help status info uptime ps cat ls cpufreq battery gpu dpu bl wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status ps [text] cpufreq battery gpu dpu bl wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint32_t cpus = &armcpu_smp_running ? armcpu_smp_running : 0u;
         const uint32_t edge = &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0u;
@@ -1042,6 +1044,54 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         }
         snprintf(buf, sizeof(buf), "[usb] PS: %u processes listed%s\r\n", lines, &j716f_proc_list ? "" : " (unavailable)");
         s.reply.writeStr(buf);
+    } else if (strStarts(raw, "cat ")) {
+        /* One page of a file (`cat <path> [offset]`, 128 KB): iPadOS has no shell, so a crash report is read page by page by
+         * the host. The page follows its header verbatim; `len` says how many bytes to take, so any content survives. */
+        static char fbuf[131072];
+        char path[256] = {};
+        const char *p = raw + 4;
+        unsigned n = 0;
+        bool ok = false;
+        while (*p && *p != ' ' && n + 1u < sizeof(path)) path[n++] = *p++;
+        if (!&j716f_file_read) {
+            s.reply.writeStr("[usb] CAT: unavailable\r\n");
+        } else if (!n) {
+            s.reply.writeStr("[usb] usage: cat <path> [offset]\r\n");
+        } else {
+            const uint32_t offset = *p ? parseUint(p, &ok) : 0u;
+            long long size = 0;
+            path[n] = '\0';
+            const int got = j716f_file_read(path, offset, fbuf, static_cast<int>(sizeof(fbuf)), &size);
+            if (got < 0) {
+                snprintf(buf, sizeof(buf), "[usb] CAT: %s err=%d\r\n", path, -got);
+                s.reply.writeStr(buf);
+            } else {
+                const uint32_t len = static_cast<uint32_t>(got);
+                snprintf(buf, sizeof(buf), "[usb] CAT: %s size=%lld offset=%u len=%u\r\n[usb] CAT-BEGIN\r\n",
+                         path, size, offset, len);
+                s.reply.writeStr(buf);
+                if (s.reply.freeBytes() > len + 64u) (void)s.reply.write(fbuf, len);
+                s.reply.writeStr("\r\n[usb] CAT-END\r\n");
+            }
+        }
+    } else if (strEq(raw, "ls") || strStarts(raw, "ls ")) {
+        /* A directory listing: "kind name" lines (d directory, l symlink, - file), cut short when the buffer is full. */
+        static char lbuf[65536];
+        const char *path = raw[2] ? raw + 3 : "/";
+        if (!&j716f_dir_list) {
+            s.reply.writeStr("[usb] LS: unavailable\r\n");
+        } else {
+            lbuf[0] = '\0';
+            const int result = j716f_dir_list(path, lbuf, static_cast<int>(sizeof(lbuf)));
+            if (result < 0) {
+                snprintf(buf, sizeof(buf), "[usb] LS: %s err=%d\r\n", path, -result);
+                s.reply.writeStr(buf);
+            } else {
+                s.reply.writeStr(lbuf);
+                snprintf(buf, sizeof(buf), "[usb] LS: %s%s\r\n", path, result ? " (listing cut short)" : "");
+                s.reply.writeStr(buf);
+            }
+        }
     } else if (strEq(raw, "dpu") || strEq(raw, "dpu.status")) {
         /* Direct scanout state (dpu-scanout=2): pipes, controller, display SMMU bank, and the flip/wait counters. */
         static char dbuf[8192];

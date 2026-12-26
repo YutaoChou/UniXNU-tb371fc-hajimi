@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7970,6 +7970,131 @@
+@@ -7970,6 +7970,274 @@
  	vnode_put(vp);
  }
  
@@ -67,6 +67,149 @@
 +	int close_error = vnode_close(vp, FWRITE, ctx);
 +	return error ? error : close_error;
 +}
++
++/*
++ * J716F: file and directory reads for the debug console (`cat`, `ls`). iPadOS ships no shell, so the crash report of
++ * a daemon that keeps dying is otherwise unreachable. Both run with the console thread's credentials (root) and only
++ * touch regular files and directories, so nothing here can block on a device.
++ */
++static LCK_GRP_DECLARE(j716f_debugfs_grp, "j716f_debugfs");
++static LCK_MTX_DECLARE(j716f_debugfs_lock, &j716f_debugfs_grp);
++
++/* Reads at most cap - 1 bytes of the file at offset into out (NUL terminated) and returns how many were read, -errno on
++ * failure. *size is the file size, -1 when unknown. */
++int
++j716f_file_read(const char *path, off_t offset, char *out, int cap, off_t *size)
++{
++	struct vnode_attr va;
++	vfs_context_t ctx = vfs_context_current();
++	vnode_t vp = NULLVP;
++	int error, resid = 0;
++
++	if (!path || !out || !size || cap < 2) {
++		return -EINVAL;
++	}
++	out[0] = 0;
++	*size = 0;
++	error = vnode_open(path, FREAD | O_NOFOLLOW | O_NONBLOCK, 0, 0, &vp, ctx);
++	if (error) {
++		return -error;
++	}
++	if (!vnode_isreg(vp)) {
++		vnode_close(vp, FREAD, ctx);
++		return -EINVAL;
++	}
++	VATTR_INIT(&va);
++	error = vnode_getattr(vp, &va, ctx);
++	if (!error) {
++		*size = VATTR_IS_SUPPORTED(&va, va_data_size) ? (off_t)va.va_data_size : -1;
++		error = vn_rdwr(UIO_READ, vp, out, cap - 1, offset, UIO_SYSSPACE, IO_NOAUTH,
++		    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++	}
++	int close_error = vnode_close(vp, FREAD, ctx);
++	if (!error) {
++		error = close_error;
++	}
++	if (error) {
++		return -error;
++	}
++	out[cap - 1 - resid] = 0;
++	return cap - 1 - resid;
++}
++
++struct j716f_dirent {
++	uint64_t d_ino;         /* the kernel's 64-bit inode directory entry, spelled out so no extra header is needed */
++	uint64_t d_seekoff;
++	uint16_t d_reclen;
++	uint16_t d_namlen;
++	uint8_t  d_type;
++	char     d_name[1024];
++};
++
++/* Lists the directory into out (NUL terminated): one "kind name" line per entry, 'd' a directory, 'l' a symlink, '-'
++ * a file. Returns 1 when the listing was cut short by the buffer, -errno when the path could not be read. */
++int
++j716f_dir_list(const char *path, char *out, int cap)
++{
++	enum { kRaw = 16384, kLine = 1100 };
++	static char raw[kRaw];
++	UIO_STACKBUF(uio_buf, 1);
++	vfs_context_t ctx = vfs_context_current();
++	uio_t uio = NULL;
++	vnode_t vp = NULLVP;
++	int error, eofflag = 0, entries = 0, cut = 0;
++	size_t at = 0;
++
++	if (!path || !out || cap < kLine + 1) {
++		return -EINVAL;
++	}
++	out[0] = 0;
++	lck_mtx_lock(&j716f_debugfs_lock);
++	error = vnode_open(path, FREAD | O_NOFOLLOW | O_NONBLOCK, 0, 0, &vp, ctx);
++	if (error) {
++		goto out;
++	}
++	if (!vnode_isdir(vp)) {
++		error = ENOTDIR;
++		goto out;
++	}
++	uio = uio_createwithbuffer(1, 0, UIO_SYSSPACE, UIO_READ, &uio_buf[0], sizeof(uio_buf));
++	if (!uio) {
++		error = ENOMEM;
++		goto out;
++	}
++	while (!eofflag && !cut) {
++		size_t size = kRaw, pos = 0;
++		uio_reset(uio, uio_offset(uio), UIO_SYSSPACE, UIO_READ);
++		uio_addiov(uio, CAST_USER_ADDR_T(raw), kRaw);
++		error = VNOP_READDIR(vp, uio, 0, &eofflag, &entries, ctx);
++		if (error) {
++			break;
++		}
++		size = kRaw - uio_resid(uio);
++		while (pos + offsetof(struct j716f_dirent, d_name) + 1 <= size) {
++			const struct j716f_dirent *dp = (const struct j716f_dirent *)(const void *)(raw + pos);
++			size_t name = dp->d_namlen;
++			if ((size_t)dp->d_reclen < offsetof(struct j716f_dirent, d_name) + 1 || pos + dp->d_reclen > size) {
++				break;
++			}
++			if (name > (size_t)dp->d_reclen - offsetof(struct j716f_dirent, d_name)) {
++				name = (size_t)dp->d_reclen - offsetof(struct j716f_dirent, d_name);
++			}
++			char kind = '?';
++			if (dp->d_type == 4) {           /* DT_DIR */
++				kind = 'd';
++			} else if (dp->d_type == 10) {   /* DT_LNK */
++				kind = 'l';
++			} else if (dp->d_type == 8) {    /* DT_REG */
++				kind = '-';
++			}
++			int len = snprintf(out + at, (size_t)cap - at, "%c %.*s\n", kind, (int)name, dp->d_name);
++			if (len < 0 || (size_t)len >= (size_t)cap - at) {
++				cut = 1;
++				break;
++			}
++			at += (size_t)len;
++			pos += dp->d_reclen;
++		}
++		if (!size || pos < size) {
++			cut = 1;
++		}
++	}
++out:
++	if (uio) {
++		uio_destroy(uio);
++	}
++	if (vp) {
++		int close_error = vnode_close(vp, FREAD, ctx);
++		if (!error) {
++			error = close_error;
++		}
++	}
++	lck_mtx_unlock(&j716f_debugfs_lock);
++	out[at] = 0;
++	return error ? -error : cut;
++}
 +static void
 +native_j716f_skip_setup_prepare(proc_t p, user_addr_t scratch)
 +{
@@ -132,7 +275,7 @@
  static int
  native_owner_data_prepare(proc_t p, user_addr_t scratch)
  {
-@@ -8030,6 +8155,7 @@
+@@ -8030,6 +8298,7 @@
  	if (!error) native_owner_data_stage = 4;
  	if (!error) native_gpu_addon_prepare(p, scratch);
  	if (!error) native_staged_apps_prepare(p, scratch, data_mount);

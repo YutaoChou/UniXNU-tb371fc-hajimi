@@ -1,7 +1,7 @@
 diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 --- a/bsd/kern/kern_exit.c
 +++ b/bsd/kern/kern_exit.c
-@@ -2135,7 +2135,191 @@
+@@ -2135,7 +2135,207 @@
  	}
  	proc_unlock(p);
  }
@@ -119,17 +119,21 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +}
 +
 +/*
-+ * J716F: the live process table for the debug console (`ps [text]`): a "pid name" line for every process whose name holds the
-+ * text (every process without one). Names are copied under the list lock and formatted after it is dropped; one caller at a time.
-+ * At most J716F_PS_MAX processes are listed.
++ * J716F: the live process table for the debug console (`ps [text]`): a "pid name cpu=<user ms>/<system ms>" line
++ * for every process whose name holds the text (every process without one). Each listed process is referenced for the
++ * walk so its task stays valid; the CPU times are read after the list lock is dropped. They are timebase ticks,
++ * 19,200,000 a second on this SoC. One caller at a time; at most J716F_PS_MAX processes are listed.
 + */
 +#define J716F_PS_MAX 1024
 +struct j716f_ps_row {
 +	int     pid;
 +	char    name[MAXCOMLEN + 1];
++	proc_t  proc;
++	task_t  task;
 +};
 +static struct j716f_ps_row j716f_ps[J716F_PS_MAX];
 +static LCK_MTX_DECLARE(j716f_ps_lock, &j716f_churn_grp);
++int fill_task_rusage(task_t task, rusage_info_current *ri);
 +
 +static bool
 +j716f_ps_holds(const char *name, const char *text)
@@ -155,35 +159,47 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
 +j716f_proc_list(char *out, int cap, const char *match)
 +{
 +	struct proc *p;
-+	unsigned count = 0;
++	unsigned count = 0, i;
 +	size_t at = 0, room;
 +
 +	if (!out || cap < 64) {
 +		return 0;
 +	}
 +	room = (size_t)cap;
++	match = match ? match : "";
 +	lck_mtx_lock(&j716f_ps_lock);
 +	proc_list_lock();
 +	LIST_FOREACH(p, &allproc, p_list) {
-+		if (count == J716F_PS_MAX) {
-+			break;
++		if (count == J716F_PS_MAX || !j716f_ps_holds(p->p_comm, match)) {
++			continue;
++		}
++		if (!proc_ref(p, 1)) {
++			continue;
 +		}
 +		j716f_ps[count].pid = (int)proc_getpid(p);
 +		strlcpy(j716f_ps[count].name, p->p_comm, MAXCOMLEN + 1);
++		j716f_ps[count].proc = p;
++		j716f_ps[count].task = proc_task(p);
 +		count++;
 +	}
 +	proc_list_unlock();
-+	match = match ? match : "";
-+	for (unsigned i = 0; i < count && room > 48; i++) {
-+		if (!j716f_ps_holds(j716f_ps[i].name, match)) {
-+			continue;
++	for (i = 0; i < count && room > 48; i++) {
++		rusage_info_current ri;
++
++		bzero(&ri, sizeof(ri));
++		if (j716f_ps[i].task) {
++			(void)fill_task_rusage(j716f_ps[i].task, &ri);
 +		}
-+		int len = snprintf(out + at, room, "%d %s\n", j716f_ps[i].pid, j716f_ps[i].name);
++		int len = snprintf(out + at, room, "%d %s cpu=%u/%u\n", j716f_ps[i].pid, j716f_ps[i].name,
++		    (unsigned)((ri.ri_user_time + 19199u) / 19200u), (unsigned)((ri.ri_system_time + 19199u) / 19200u));
 +		if (len < 0 || (size_t)len >= room) {
 +			break;
 +		}
 +		at += (size_t)len;
 +		room -= (size_t)len;
++	}
++	for (; i < count; i++) {
++		proc_rele(j716f_ps[i].proc);
 +	}
 +	lck_mtx_unlock(&j716f_ps_lock);
 +	out[at] = 0;
@@ -193,7 +209,7 @@ diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
  void
  proc_exit(proc_t p)
  {
-@@ -2192,6 +2376,7 @@
+@@ -2192,6 +2392,7 @@
  	proc_unlock(p);
  	pid = proc_getpid(p);
  	exitval = p->p_xstat;
