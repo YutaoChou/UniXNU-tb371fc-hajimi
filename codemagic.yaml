@@ -82,9 +82,25 @@ workflows:
         script: |
           set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
-          # --formula is required on Homebrew 6: the tap also ships an "ipsw" cask whose broken zap stanza fails the install.
           brew install --formula dtc llvm lld cmake mtools
-          brew install --formula blacktop/tap/ipsw
+          # The tap ships a broken "ipsw" cask (invalid zap stanza) that Homebrew 6 chokes on while resolving the
+          # identically named formula, so delete the cask file after tapping and install the formula only.
+          brew tap blacktop/tap
+          rm -f "$(brew --repository)/Library/Taps/blacktop/homebrew-tap/Casks/ipsw.rb"
+          brew install blacktop/tap/ipsw
+          command -v ipsw || {
+            # Fallback: the core only resolves ipsw from PATH; take the upstream macOS arm64 release binary.
+            tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/blacktop/ipsw/releases/latest | sed 's#.*/tag/##')
+            echo "brew formula missing; trying release ${tag}"
+            asset=$(curl -fsSL "https://api.github.com/repos/blacktop/ipsw/releases/latest" | python3 -c 'import json,sys; d=json.load(sys.stdin); c=[a["browser_download_url"] for a in d["assets"] if "arm64" in a["name"].lower() and "mac" in a["name"].lower() and a["name"].endswith(".tar.gz")]; print(c[0] if c else "")')
+            [ -n "$asset" ]
+            curl -fsSL "$asset" -o /tmp/ipsw.tgz
+            mkdir -p /tmp/ipsw-bin && tar -xzf /tmp/ipsw.tgz -C /tmp/ipsw-bin
+            bin=$(find /tmp/ipsw-bin -type f -name ipsw | head -1)
+            [ -n "$bin" ]
+            cp "$bin" "$(brew --prefix)/bin/ipsw"
+            chmod +x "$(brew --prefix)/bin/ipsw"
+          }
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
                    mformat mcopy ipsw; do
