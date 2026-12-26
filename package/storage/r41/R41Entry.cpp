@@ -1317,6 +1317,10 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
           "com.apple.siri.sirireaderd",
           "com.apple.sirittsd",
           "com.apple.SiriTTSTrainingAgent",
+          /* Crash loops seen once there had been a network (combined-14): the beta program helper (SIGILL every
+           * few seconds) and the iCloud Keychain proxy (SIGTRAP). No Apple account, nothing to serve. */
+          "com.apple.betaenrollmentd",
+          "com.apple.security.cloudkeychainproxy3",
       };
       unsigned pos = 0;
       auto append = [&](const char *s) {
