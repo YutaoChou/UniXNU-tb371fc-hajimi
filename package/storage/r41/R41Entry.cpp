@@ -1200,10 +1200,105 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
                            unsigned *size) {
   constexpr unsigned kCount =
       static_cast<unsigned>(sizeof(kJ716fSkipSetupPlists) / sizeof(kJ716fSkipSetupPlists[0]));
-  if (index >= kCount) return 0;
-  if (path) *path = kJ716fSkipSetupPlists[index].path;
-  if (data) *data = kJ716fSkipSetupPlists[index].data;
-  if (size) *size = kJ716fSkipSetupPlists[index].size;
-  return 1;
+  if (index < kCount) {
+    if (path) *path = kJ716fSkipSetupPlists[index].path;
+    if (data) *data = kJ716fSkipSetupPlists[index].data;
+    if (size) *size = kJ716fSkipSetupPlists[index].size;
+    return 1;
+  }
+
+  /* Opt-in launchd lite policy (lite=1 or disable-watchdogd=1), ported from UniXNU-j716f's R41Entry: two more
+   * synthetic files, launchd's disabled.plist and its migration marker, are seeded before launchd exec. lite=1
+   * disables the background daemons that have no radios, cameras or accounts to serve on bring-up hardware and
+   * otherwise take CPU and RAM, plus the ones TB371FC measured in a crash loop as soon as Wi-Fi associates
+   * (combined-13, 2026-12-26: CommCenterMobileHelper 173, containermanagerd 164, accessoryupdaterd 88,
+   * iconservicesagent 71 exits in ten minutes, each a SIGILL/SIGTRAP that ReportCrash then symbolicates: all
+   * three A77 cores 82% busy and the compositor down to one swap a second). com.apple.CommCenter is on
+   * upstream's list but stays enabled here: Wi-Fi is this board's hard-won feature. disable-watchdogd=1
+   * disables the watchdog alone. */
+  unsigned lite = 0, noWd = 0;
+  PE_parse_boot_argn("lite", &lite, sizeof(lite));
+  PE_parse_boot_argn("disable-watchdogd", &noWd, sizeof(noWd));
+  if (!lite && !noWd) return 0;
+
+  if (index == kCount) {
+    static char policy[4096];
+    static unsigned policyLen = 0;
+    if (policyLen == 0) {
+      static const char kHead[] =
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+          "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+          "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+          "<plist version=\"1.0\"><dict>";
+      static const char *const kLiteJobs[] = {
+          "com.apple.watchdogd",
+          "com.apple.cameracaptured",
+          "com.apple.identityservicesd",
+          "com.apple.locationd",
+          "com.apple.photoanalysisd",
+          "com.apple.mediaanalysisd",
+          "com.apple.mediastream.mstreamd",
+          "com.apple.icloud.searchpartyd",
+          "com.apple.findmy.findmybeaconingd",
+          "com.apple.familycircled",
+          "com.apple.financed",
+          "com.apple.softwareupdateservicesd",
+          "com.apple.ndoagent",
+          "com.apple.biomesyncd",
+          "com.apple.email.maild",
+          "com.apple.amsengagementd",
+          "com.apple.adid",
+          "com.apple.eyereliefd",
+          "com.apple.passd",
+          "com.apple.mobile.obliteration",
+          "com.apple.coreduetd",
+          "com.apple.PerfPowerServices",
+          "com.apple.PerfPowerServicesExtended",
+          "com.apple.perfpowermetricd",
+          "com.apple.siriinferenced",
+          "com.apple.siriknowledged",
+          "com.apple.siriactionsd",
+          "com.apple.duetexpertd",
+          "com.apple.modelcatalogd",
+          /* TB371FC crash loop after the first Wi-Fi association (labels from the 21H461 launchd cache). */
+          "com.apple.CommCenterMobileHelper",
+          "com.apple.iconservices.iconservicesagent",
+          "com.apple.liveactivitiesd",
+          "com.apple.accessoryupdaterd",
+          "com.apple.nehelper",
+          "com.apple.rapportd",
+      };
+      unsigned pos = 0;
+      auto append = [&](const char *s) {
+        while (*s && pos + 1u < sizeof(policy)) policy[pos++] = *s++;
+      };
+      append(kHead);
+      if (lite) {
+        for (const char *job : kLiteJobs) {
+          append("<key>");
+          append(job);
+          append("</key><true/>");
+        }
+      } else {
+        append("<key>com.apple.watchdogd</key><true/>");
+      }
+      append("</dict></plist>\n");
+      policy[pos] = '\0';
+      policyLen = pos;
+      printf("[J716F lite] launchd disabled.plist: %u bytes, lite=%u\n", policyLen, lite);
+    }
+    if (path) *path = "/private/var/db/com.apple.xpc.launchd/disabled.plist";
+    if (data) *data = reinterpret_cast<const uint8_t *>(policy);
+    if (size) *size = policyLen;
+    return 1;
+  }
+  if (index == kCount + 1u) {
+    static const uint8_t kEmpty = 0;
+    if (path) *path = "/private/var/db/com.apple.xpc.launchd/disabled.migrated";
+    if (data) *data = &kEmpty;
+    if (size) *size = 0u;
+    return 1;
+  }
+  return 0;
 }
 }

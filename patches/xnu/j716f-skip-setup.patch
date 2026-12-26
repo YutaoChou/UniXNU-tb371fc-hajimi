@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7970,6 +7970,123 @@
+@@ -7970,6 +7970,125 @@
  	vnode_put(vp);
  }
  
@@ -85,6 +85,8 @@
 +		"/private/var/containers/Shared",
 +		"/private/var/containers/Shared/SystemGroup",
 +		"/private/var/containers/Temp",
++		"/private/var/db",
++		"/private/var/db/com.apple.xpc.launchd",
 +	};
 +	int err = 0;
 +	for (size_t i = 0; i < sizeof(mobile_dirs) / sizeof(mobile_dirs[0]); ++i) {
@@ -124,7 +126,7 @@
  static int
  native_owner_data_prepare(proc_t p, user_addr_t scratch)
  {
-@@ -8030,6 +8147,7 @@
+@@ -8030,6 +8149,7 @@
  	if (!error) native_owner_data_stage = 4;
  	if (!error) native_gpu_addon_prepare(p, scratch);
  	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
