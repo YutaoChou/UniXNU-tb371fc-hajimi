@@ -92,7 +92,8 @@ extern void tb371fc_bt_snapshot(char *buf, size_t cap) __attribute__((weak_impor
 extern void tb371fc_ktz8866_snapshot(char *buf, size_t cap) __attribute__((weak_import));
 extern int tb371fc_ktz8866_regs(char *buf, size_t cap) __attribute__((weak_import));
 extern int tb371fc_ktz8866_set(unsigned level) __attribute__((weak_import));
-extern int tb371fc_ktz8866_init_seq(unsigned force) __attribute__((weak_import));
+extern int tb371fc_ktz8866_init_seq(unsigned full) __attribute__((weak_import));
+extern int tb371fc_ktz8866_init_restore(void) __attribute__((weak_import));
 extern volatile uint32_t j716f_vsync_hz __attribute__((weak_import));
 extern IOReturn native_legacy_set_vsync_hz(unsigned hz) __attribute__((weak_import));
 
@@ -771,7 +772,7 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strEq(raw, "features")) {
         s.reply.writeStr("FEATURES: ping help status info uptime ps cat ls cpufreq battery gpu dpu bl vsync wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl [bl.regs | bl.level <0..1023> | bl.init] vsync [1..240] wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl [bl.regs | bl.level <0..1023> | bl.init [full|restore]] vsync [1..240] wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint32_t cpus = &armcpu_smp_running ? armcpu_smp_running : 0u;
         const uint32_t edge = &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0u;
@@ -1155,19 +1156,49 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         } else {
             const int rc = tb371fc_ktz8866_set(level);
             snprintf(buf, sizeof(buf), "[usb] BLLEVEL: level=%u rc=%d (%s)\r\n", level, rc,
-                     rc == 0 ? "applied" : "failed");
+                     rc == 0 ? "applied"
+                             : (rc == -1 ? "bring-up failed"
+                                         : (rc == -2 ? "a job is already running"
+                                                     : (rc == -3 ? "init skipped (a job stayed busy)"
+                                                                 : (rc == -4 ? "refused: no verified init on both chips (run bl.init)"
+                                                                             : "level job failed")))));
             s.reply.writeStr(buf);
         }
-    } else if (strEq(raw, "bl.init")) {
-        /* Run the stock KTZ8866 init sequence now: snapshot 0x01..0x15, write it, re-read and compare (a chip that does not
-         * read back the written values gets its boot values rewritten). "bl.init" forces a fresh run; the boot-arg and
-         * bl.level paths run it once on their own before their first brightness write. */
-        if (!&tb371fc_ktz8866_init_seq) {
+    } else if (strEq(raw, "bl.init") || strStarts(raw, "bl.init ")) {
+        /* Stage the TB371FC-aligned init: "bl.init" writes ONLY BL_CFG1 0x02=0xDA (one register, exactly one attributable
+         * bit vs the boot loader's 0xCA), "bl.init full" adds BL_OPTION2 0x11=0x37. Each run snapshots 0x01..0x15 first
+         * (the boot image is captured once per boot; later runs reuse it), writes, re-reads and compares, and the verdict
+         * is joint: a mismatch on either chip - or a chip failing on the bus - rewrites the boot values on BOTH chips, so
+         * the half-panels never sit in different dimming modes; init_restored is set only after the rewrite re-verifies.
+         * "bl.init restore" rewrites the boot values with no snapshot and no compare - the undo for a sequence that reads
+         * back fine but misbehaves (the other undo is a reboot). The boot-arg and bl.level paths run stage 1 once on their
+         * own before their first brightness write. */
+        const bool haveSub = strStarts(raw, "bl.init ");
+        const char *sub = haveSub ? raw + 8 : "";
+        const bool isFull = haveSub && strEq(sub, "full");
+        const bool isRestore = haveSub && strEq(sub, "restore");
+        if ((!&tb371fc_ktz8866_init_seq && !isRestore) || (isRestore && !&tb371fc_ktz8866_init_restore)) {
             s.reply.writeStr("[usb] BLINIT: unavailable\r\n");
+        } else if (haveSub && !isFull && !isRestore) {
+            s.reply.writeStr("[usb] usage: bl.init [full|restore]\r\n");
+        } else if (isRestore) {
+            const int rc = tb371fc_ktz8866_init_restore();
+            snprintf(buf, sizeof(buf), "[usb] BLINIT: restore rc=%d (%s)\r\n", rc,
+                     rc == 0 ? "boot values rewritten and re-verified on both chips"
+                             : (rc == -1 ? "bring-up failed"
+                                         : (rc == -2 ? "a job is already running"
+                                                     : (rc == -3 ? "no boot snapshot (run bl.init first)"
+                                                                 : "restore failed"))));
+            s.reply.writeStr(buf);
         } else {
-            const int rc = tb371fc_ktz8866_init_seq(1u);
-            snprintf(buf, sizeof(buf), "[usb] BLINIT: rc=%d (%s)\r\n", rc,
-                     rc == 0 ? "both chips verified" : (rc == -3 ? "mismatch or chip failed" : "not taken"));
+            const int rc = tb371fc_ktz8866_init_seq(isFull ? 1u : 0u);
+            snprintf(buf, sizeof(buf), "[usb] BLINIT%s: rc=%d (%s)\r\n", isFull ? " FULL" : "", rc,
+                     rc == 0 ? "both chips verified"
+                             : (rc == -1 ? "bring-up failed"
+                                         : (rc == -2 ? "skipped: a job stayed busy"
+                                                     : (rc == -3 ? "mismatch: boot values rewritten on both chips"
+                                                                 : (rc == -4 ? "bus error (partial state possible, see bl.regs)"
+                                                                             : "no engine ready")))));
             s.reply.writeStr(buf);
         }
     } else if (strEq(raw, "vsync") || strStarts(raw, "vsync ")) {

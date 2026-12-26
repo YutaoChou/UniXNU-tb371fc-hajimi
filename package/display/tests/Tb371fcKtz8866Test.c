@@ -12,7 +12,7 @@
 #include "Tb371fcKtz8866.h"
 #include "Tb371fcKtz8866Board.h"
 
-#define WIRE_MAX 128u
+#define WIRE_MAX 256u
 #define KTZ_MODEL_REGS 0x16u
 
 typedef struct {
@@ -216,6 +216,35 @@ static void expectCommands(const FakeEngine *e, uint8_t addr)
     }
 }
 
+/* The boot-loader state the real machine read back (2026-12-26, stable across a reboot), on the registers the init
+ * table and the set-level job touch. */
+static void setBootModel(void)
+{
+    for (unsigned c = 0; c < KtzChipCount; ++c) {
+        gEngine[c].model[0x02] = 0xca;
+        gEngine[c].model[0x03] = 0xed;
+        gEngine[c].model[0x08] = 0x4f;
+        gEngine[c].model[0x11] = 0x77;
+        gEngine[c].model[0x14] = 0xaa;
+        gEngine[c].model[0x15] = 0xa5;
+    }
+}
+
+/* Runs the stage-1 init (bl.init) to a verified end on both chips, from the boot-model state. */
+static void runStage1Init(void)
+{
+    setBootModel();
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
+    runJob();
+    assert(!tb371fc_ktz_busy(&gKtz) && gKtz.job == KtzJobNone);
+    for (unsigned c = 0; c < KtzChipCount; ++c) {
+        assert(gKtz.chip[c].init_ok && !gKtz.chip[c].init_restored && !gKtz.chip[c].init_restoring);
+        assert(gKtz.chip[c].error == GeniOk);
+        assert(gEngine[c].model[0x02] == 0xDAu && gEngine[c].model[0x11] == 0x77u);
+    }
+    assert(!gKtz.job_failed && gKtz.last_error == GeniOk);
+}
+
 static void test_board_constants(void)
 {
     assert(TB371FC_KTZ_SE_A_BASE == 0x00994000ULL && TB371FC_KTZ_SE_B_BASE == 0x00a8c000ULL);
@@ -279,7 +308,9 @@ static void test_brightness_conversion_and_byte_order(void)
     static const unsigned kLevels[] = {1u, 2u, 7u, 8u, 100u, 511u, 512u, 1022u, 1023u};
     for (unsigned i = 0; i < sizeof kLevels / sizeof kLevels[0]; ++i) {
         assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+        runStage1Init(); /* the gate: set-level is refused until an init verified */
         for (unsigned c = 0; c < KtzChipCount; ++c) gEngine[c].model[KTZ_REG_BL_EN] = 0xffu;
+        const unsigned nwBase = gEngine[KtzChipA].nw;
         const unsigned level = kLevels[i];
         const uint16_t br = ktz_brightness(level);
         assert(br == (uint16_t)(level * KTZ_BRIGHTNESS_MAX / KTZ_LEVEL_MAX));
@@ -289,10 +320,10 @@ static void test_brightness_conversion_and_byte_order(void)
         for (unsigned c = 0; c < KtzChipCount; ++c) {
             const FakeEngine *e = &gEngine[c];
             /* BL_EN read and left alone (bit 6 already set), then the pair: LSB first. */
-            assert(e->nw == 4u);
-            expectWire(e, 0u, 0u, 0x11u, KTZ_REG_BL_EN, 0u, 1u);
-            expectWire(e, 2u, 0u, 0x11u, KTZ_REG_BRT_LSB, (uint8_t)(br & 7u), 2u);
-            expectWire(e, 3u, 0u, 0x11u, KTZ_REG_BRT_MSB, (uint8_t)(br >> 3), 2u);
+            assert(e->nw == nwBase + 4u);
+            expectWire(e, nwBase + 0u, 0u, 0x11u, KTZ_REG_BL_EN, 0u, 1u);
+            expectWire(e, nwBase + 2u, 0u, 0x11u, KTZ_REG_BRT_LSB, (uint8_t)(br & 7u), 2u);
+            expectWire(e, nwBase + 3u, 0u, 0x11u, KTZ_REG_BRT_MSB, (uint8_t)(br >> 3), 2u);
             assert(e->model[KTZ_REG_BRT_LSB] == (br & 7u) && e->model[KTZ_REG_BRT_MSB] == (br >> 3));
             assert(e->model[KTZ_REG_BL_EN] == 0xffu);
         }
@@ -309,6 +340,7 @@ static void test_brightness_conversion_and_byte_order(void)
 static void test_set_level_wire_sequence(void)
 {
     assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    runStage1Init(); /* the gate */
     /* Chip A has the backlight enable bit clear, chip B already has it set. */
     gEngine[KtzChipA].model[KTZ_REG_BL_EN] = 0x3fu;
     gEngine[KtzChipB].model[KTZ_REG_BL_EN] = 0x4au;
@@ -343,7 +375,7 @@ static void test_set_level_wire_sequence(void)
     assert(gKtz.chip[KtzChipA].write_ok && gKtz.chip[KtzChipB].write_ok);
     assert(gKtz.chip[KtzChipA].error == GeniOk && gKtz.chip[KtzChipB].error == GeniOk);
     assert(gKtz.last_error == GeniOk);
-    assert(gKtz.transfers == 4u + 3u && gKtz.errors == 0u); /* one finished transfer per step */
+    assert(gKtz.transfers == 2u * (2u * KTZ_REG_COUNT + 1u) + 4u + 3u); /* the init job's, then one per set-level step */
 
     /* Level 0 writes zero brightness and leaves the enable bit on. */
     assert(tb371fc_ktz_set_level(&gKtz, 0u) == 0);
@@ -357,16 +389,18 @@ static void test_set_level_wire_sequence(void)
 static void test_level_clamp(void)
 {
     assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    runStage1Init(); /* the gate */
     gEngine[KtzChipA].model[KTZ_REG_BL_EN] = 0x40u;
     gEngine[KtzChipB].model[KTZ_REG_BL_EN] = 0x40u;
+    const unsigned nwBase = gEngine[KtzChipA].nw;
     assert(tb371fc_ktz_set_level(&gKtz, 4000u) == 0);
     assert(gKtz.level == KTZ_LEVEL_MAX);
     runJob();
     for (unsigned c = 0; c < KtzChipCount; ++c) {
         const FakeEngine *e = &gEngine[c];
-        assert(e->nw == 4u);
-        expectWire(e, 2u, 0u, 0x11u, 0x04u, 0x07u, 2u); /* 2047 & 7 */
-        expectWire(e, 3u, 0u, 0x11u, 0x05u, 0xffu, 2u); /* 2047 >> 3 */
+        assert(e->nw == nwBase + 4u);
+        expectWire(e, nwBase + 2u, 0u, 0x11u, 0x04u, 0x07u, 2u); /* 2047 & 7 */
+        expectWire(e, nwBase + 3u, 0u, 0x11u, 0x05u, 0xffu, 2u); /* 2047 >> 3 */
         assert(e->model[KTZ_REG_BRT_LSB] == 0x07u && e->model[KTZ_REG_BRT_MSB] == 0xffu);
         assert(e->model[KTZ_REG_BL_EN] == 0x40u); /* never written when bit 6 was already set */
         assert(gKtz.chip[c].write_ok);
@@ -414,62 +448,81 @@ static void test_read_regs_sequence_and_parsing(void)
     }
 }
 
-/* The init sequence: the stock table values, the wire order (snapshot reads, the five writes in the stock probe order, compare
- * reads), the boot image it keeps, and the verified outcome. Both chips start in the state the real machine read back before
- * any of this: 02=ca 03=ed 11=77 14=aa 15=a5. */
+/* The stage-1 init (bl.init): the TB371FC-aligned table values, the wire order (21 snapshot reads, the single 0x02=0xDA
+ * write, 21 compare reads), the boot image it keeps, the verified outcome - then a bl.init full and a stage-1 rerun that
+ * reuse the boot image instead of re-snapshotting chips the driver already changed. Both chips start in the state the
+ * real machine read back before any of this: 02=ca 03=ed 08=4f 11=77 14=aa 15=a5. */
 static void test_init_seq_wire_and_boot_image(void)
 {
-    assert(KTZ_INIT_COUNT == 5u);
-    assert(ktz_init_seq[0][0] == 0x03u && ktz_init_seq[0][1] == 0xEDu);
-    assert(ktz_init_seq[1][0] == 0x02u && ktz_init_seq[1][1] == 0xFAu);
-    assert(ktz_init_seq[2][0] == 0x14u && ktz_init_seq[2][1] == 0xAAu);
-    assert(ktz_init_seq[3][0] == 0x11u && ktz_init_seq[3][1] == 0x37u);
-    assert(ktz_init_seq[4][0] == 0x15u && ktz_init_seq[4][1] == 0xADu);
+    assert(KTZ_INIT_COUNT == 2u && KTZ_INIT_STAGE1 == 1u);
+    assert(ktz_init_seq[0][0] == 0x02u && ktz_init_seq[0][1] == 0xDAu);
+    assert(ktz_init_seq[1][0] == 0x11u && ktz_init_seq[1][1] == 0x37u);
 
     assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
-    for (unsigned c = 0; c < KtzChipCount; ++c) {
-        gEngine[c].model[0x02] = 0xca;
-        gEngine[c].model[0x03] = 0xed;
-        gEngine[c].model[0x11] = 0x77;
-        gEngine[c].model[0x14] = 0xaa;
-        gEngine[c].model[0x15] = 0xa5;
-    }
+    setBootModel();
     const unsigned transfers0 = gKtz.transfers;
-    assert(tb371fc_ktz_init_seq(&gKtz) == 0);
-    assert(gKtz.job == KtzJobInit);
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
+    assert(gKtz.job == KtzJobInit && gKtz.full == 0u);
     assert(runJob() > 0u);
     assert(!tb371fc_ktz_busy(&gKtz) && gKtz.job == KtzJobNone);
     for (unsigned c = 0; c < KtzChipCount; ++c) {
         const FakeEngine *e = &gEngine[c];
         const KtzChip *ch = &gKtz.chip[c];
-        /* 21 snapshot reads (index+answer pairs), the five 2-byte writes, 21 compare reads. */
-        assert(e->nw == 2u * KTZ_REG_COUNT + KTZ_INIT_COUNT + 2u * KTZ_REG_COUNT);
+        /* 21 snapshot reads (index+answer pairs), the one 2-byte write, 21 compare reads. */
+        assert(e->nw == 2u * KTZ_REG_COUNT + 1u + 2u * KTZ_REG_COUNT);
         for (unsigned i = 0; i < KTZ_REG_COUNT; ++i) expectWire(e, 2u * i, 0u, 0x11u, (uint8_t)(KTZ_REG_FIRST + i), 0u, 1u);
-        for (unsigned i = 0; i < KTZ_INIT_COUNT; ++i) {
-            expectWire(e, 2u * KTZ_REG_COUNT + i, 0u, 0x11u, ktz_init_seq[i][0], ktz_init_seq[i][1], 2u);
-        }
+        expectWire(e, 2u * KTZ_REG_COUNT, 0u, 0x11u, 0x02u, 0xDAu, 2u);
         for (unsigned i = 0; i < KTZ_REG_COUNT; ++i) {
-            expectWire(e, 2u * KTZ_REG_COUNT + KTZ_INIT_COUNT + 2u * i, 0u, 0x11u, (uint8_t)(KTZ_REG_FIRST + i), 0u, 1u);
+            expectWire(e, 2u * KTZ_REG_COUNT + 1u + 2u * i, 0u, 0x11u, (uint8_t)(KTZ_REG_FIRST + i), 0u, 1u);
         }
         expectCommands(e, 0x11u);
         assert(ch->boot_valid == 0x1fffffu && ch->valid == 0x1fffffu);
-        assert(ch->boot[0x02 - KTZ_REG_FIRST] == 0xca && ch->boot[0x03 - KTZ_REG_FIRST] == 0xed);
-        assert(ch->boot[0x11 - KTZ_REG_FIRST] == 0x77 && ch->boot[0x14 - KTZ_REG_FIRST] == 0xaa &&
-               ch->boot[0x15 - KTZ_REG_FIRST] == 0xa5);
-        assert(ch->init_ok && !ch->init_restored && ch->error == GeniOk && ch->ended);
-        /* The chips now hold the stock kernel's values. */
-        assert(e->model[0x02] == 0xFA && e->model[0x03] == 0xED && e->model[0x14] == 0xAA && e->model[0x11] == 0x37 &&
-               e->model[0x15] == 0xAD);
-        /* Nothing else was touched: 0x08 keeps its boot-loader sinks, 0x09/0x0d/0x0e are as the chips answered. */
-        assert(e->model[KTZ_REG_BL_EN] == (uint8_t)(KTZ_REG_BL_EN * 7u + c * 0x40u));
+        assert(ch->boot[0x02 - KTZ_REG_FIRST] == 0xca && ch->boot[0x11 - KTZ_REG_FIRST] == 0x77);
+        assert(ch->init_ok && !ch->init_restored && !ch->init_restoring && ch->error == GeniOk && ch->ended);
+        /* The chips now hold the stock-aligned 0x02; every other register keeps its boot-loader value. */
+        assert(e->model[0x02] == 0xDA);
+        assert(e->model[0x03] == 0xed && e->model[0x08] == 0x4f && e->model[0x11] == 0x77 && e->model[0x14] == 0xaa &&
+               e->model[0x15] == 0xa5);
         assert(e->model[0x09] == (uint8_t)(0x09u * 7u + c * 0x40u));
     }
-    assert(gKtz.transfers == transfers0 + 2u * (2u * KTZ_REG_COUNT + KTZ_INIT_COUNT));
+    assert(gKtz.transfers == transfers0 + 2u * (2u * KTZ_REG_COUNT + 1u));
     assert(gKtz.last_error == GeniOk && !gKtz.job_failed && gKtz.errors == 0u);
+
+    /* bl.init full: no snapshot reads at all (the boot image is reused), both entries go out, the compare verifies. The
+     * boot image must still be the boot loader's 0xca/0x77 - a rerun must not mistake a changed chip for boot state. */
+    newJob();
+    const unsigned nwFull = gEngine[KtzChipA].nw;
+    assert(tb371fc_ktz_init_seq(&gKtz, 1u) == 0);
+    assert(gKtz.full == 1u);
+    runJob();
+    for (unsigned c = 0; c < KtzChipCount; ++c) {
+        const FakeEngine *e = &gEngine[c];
+        const KtzChip *ch = &gKtz.chip[c];
+        assert(e->nw == nwFull + 2u + 2u * KTZ_REG_COUNT);
+        expectWire(e, nwFull + 0u, 0u, 0x11u, 0x02u, 0xDAu, 2u);
+        expectWire(e, nwFull + 1u, 0u, 0x11u, 0x11u, 0x37u, 2u);
+        assert(ch->boot_valid == 0x1fffffu);
+        assert(ch->boot[0x02 - KTZ_REG_FIRST] == 0xca && ch->boot[0x11 - KTZ_REG_FIRST] == 0x77);
+        assert(ch->init_ok && !ch->init_restored && !ch->init_restoring);
+        assert(e->model[0x02] == 0xDA && e->model[0x11] == 0x37);
+    }
+
+    /* A stage-1 rerun on top: again no snapshot, the single write (0xDA again - a harmless rewrite), verified again, and
+     * the full run's 0x11=0x37 stays because stage 1 does not write 0x11. */
+    newJob();
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
+    runJob();
+    for (unsigned c = 0; c < KtzChipCount; ++c) {
+        const FakeEngine *e = &gEngine[c];
+        assert(e->nw == nwFull + 2u + 2u * KTZ_REG_COUNT + 1u + 2u * KTZ_REG_COUNT);
+        expectWire(e, nwFull + 2u + 2u * KTZ_REG_COUNT, 0u, 0x11u, 0x02u, 0xDAu, 2u);
+        assert(gKtz.chip[c].init_ok && gKtz.chip[c].boot[0x02 - KTZ_REG_FIRST] == 0xca);
+        assert(e->model[0x02] == 0xDA && e->model[0x11] == 0x37);
+    }
 
     /* A set-level right after the init looks exactly like before: BL_EN read (bit 6 of 0x4f already set: no write), then the
      * brightness pair. */
-    for (unsigned c = 0; c < KtzChipCount; ++c) gEngine[c].model[KTZ_REG_BL_EN] = 0x4fu;
+    newJob();
     const unsigned nw = gEngine[KtzChipA].nw;
     assert(tb371fc_ktz_set_level(&gKtz, 600u) == 0);
     runJob();
@@ -478,62 +531,199 @@ static void test_init_seq_wire_and_boot_image(void)
     expectWire(&gEngine[KtzChipA], nw + 3u, 0u, 0x11u, KTZ_REG_BRT_MSB, 0x96u, 2u);
 }
 
-/* A chip that takes the writes but does not hold one: the compare catches it and the boot values are rewritten over the
- * sequence, so the chip ends the job in the state the boot loader left it. */
-static void test_init_verify_mismatch_rolls_back(void)
+/* The joint verdict: chip A accepts the 0x02 write but does not hold it (its compare mismatches) - and BOTH chips then
+ * rewrite their boot values over the sequence, so the two half-screens never sit in different dimming modes. Chip B's own
+ * compare was clean; it still goes back to 0xca. */
+static void test_init_joint_rollback(void)
 {
     assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
-    for (unsigned c = 0; c < KtzChipCount; ++c) {
-        gEngine[c].model[0x02] = 0xca;
-        gEngine[c].model[0x03] = 0xed;
-        gEngine[c].model[0x11] = 0x77;
-        gEngine[c].model[0x14] = 0xaa;
-        gEngine[c].model[0x15] = 0xa5;
-    }
-    gEngine[KtzChipA].hold_writes_reg = 0x02; /* chip A accepts 0x02=0xFA but keeps 0xca */
-    assert(tb371fc_ktz_init_seq(&gKtz) == 0);
+    setBootModel();
+    gEngine[KtzChipA].hold_writes_reg = 0x02; /* chip A accepts 0x02=0xDA but keeps 0xca */
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
     runJob();
     assert(!tb371fc_ktz_busy(&gKtz) && gKtz.job == KtzJobNone);
     const KtzChip *a = &gKtz.chip[KtzChipA], *b = &gKtz.chip[KtzChipB];
-    const FakeEngine *ea = &gEngine[KtzChipA];
-    assert(!a->init_ok && a->init_restored && a->error == KTZ_ERR_INIT_MISMATCH);
-    assert(b->init_ok && !b->init_restored && b->error == GeniOk);
+    const FakeEngine *ea = &gEngine[KtzChipA], *eb = &gEngine[KtzChipB];
+    assert(a->mismatch && (a->mismatch_mask & (1u << (0x02 - KTZ_REG_FIRST))));
+    assert(!b->mismatch && b->mismatch_mask == 0u);
+    assert(!a->init_ok && a->init_restored && !a->init_restoring && a->error == KTZ_ERR_INIT_MISMATCH);
+    assert(!b->init_ok && b->init_restored && !b->init_restoring && b->error == KTZ_ERR_INIT_MISMATCH);
     assert(gKtz.job_failed && gKtz.last_error == KTZ_ERR_INIT_MISMATCH);
-    /* Chip A's wire: 21 snapshot reads, 5 writes, 21 compare reads, then the 5 rollback writes. */
-    assert(ea->nw == 2u * KTZ_REG_COUNT + KTZ_INIT_COUNT + 2u * KTZ_REG_COUNT + KTZ_INIT_COUNT);
-    const unsigned roll = 2u * KTZ_REG_COUNT + KTZ_INIT_COUNT + 2u * KTZ_REG_COUNT;
-    expectWire(ea, roll + 0u, 0u, 0x11u, 0x03u, 0xed, 2u); /* the boot table, in the sequence's register order */
-    expectWire(ea, roll + 1u, 0u, 0x11u, 0x02u, 0xca, 2u);
-    expectWire(ea, roll + 2u, 0u, 0x11u, 0x14u, 0xaa, 2u);
-    expectWire(ea, roll + 3u, 0u, 0x11u, 0x11u, 0x77, 2u);
-    expectWire(ea, roll + 4u, 0u, 0x11u, 0x15u, 0xa5, 2u);
-    /* Chip A ends the job holding exactly its boot values; chip B, whose compare verified, keeps the stock sequence. */
-    assert(ea->model[0x02] == 0xca && ea->model[0x03] == 0xed && ea->model[0x11] == 0x77 && ea->model[0x14] == 0xaa &&
-           ea->model[0x15] == 0xa5);
-    assert(gEngine[KtzChipB].model[0x02] == 0xFA && gEngine[KtzChipB].model[0x03] == 0xED &&
-           gEngine[KtzChipB].model[0x11] == 0x37 && gEngine[KtzChipB].model[0x14] == 0xAA &&
-           gEngine[KtzChipB].model[0x15] == 0xAD);
+    /* Both wires: 21 snapshot reads, the write, 21 compare reads, the rollback write, the verify re-read. */
+    const unsigned roll = 2u * KTZ_REG_COUNT + 1u + 2u * KTZ_REG_COUNT;
+    const unsigned expectNw = roll + 3u;
+    assert(ea->nw == expectNw && eb->nw == expectNw);
+    expectWire(ea, roll + 0u, 0u, 0x11u, 0x02u, 0xca, 2u);
+    expectWire(eb, roll + 0u, 0u, 0x11u, 0x02u, 0xca, 2u); /* chip B also gets the writeback */
+    expectWire(ea, roll + 1u, 0u, 0x11u, 0x02u, 0u, 1u);   /* its verify re-read */
+    expectWire(eb, roll + 1u, 0u, 0x11u, 0x02u, 0u, 1u);
+    /* Both chips end the job holding exactly their boot values. */
+    assert(ea->model[0x02] == 0xca && eb->model[0x02] == 0xca);
+    assert(ea->model[0x11] == 0x77 && eb->model[0x11] == 0x77);
 
-    /* A bus error in the middle of the sequence ends the chip's job right there: no compare, no rollback writes past it.
-     * Fresh engines, so the wire history starts at zero. */
-    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
-    for (unsigned c = 0; c < KtzChipCount; ++c) {
-        gEngine[c].model[0x02] = 0xca;
-        gEngine[c].model[0x03] = 0xed;
-    }
-    gEngine[KtzChipA].nack_at = 23; /* the third sequence write (transfers 0..20 are the snapshot) */
-    a = &gKtz.chip[KtzChipA];
-    ea = &gEngine[KtzChipA];
-    assert(tb371fc_ktz_init_seq(&gKtz) == 0);
+    /* bl.init full on top, chip A still not holding 0x02: its 0x11 write lands, the 0x02 mismatch still sends both chips
+     * home, and the boot image that comes back out is still the boot loader's. */
+    newJob();
+    assert(tb371fc_ktz_init_seq(&gKtz, 1u) == 0);
     runJob();
-    assert(!tb371fc_ktz_busy(&gKtz));
-    assert(!a->init_ok && !a->init_restored && a->error == GeniErrBus && gKtz.last_error == GeniErrBus);
-    assert(ea->nw == 2u * 21u + 2u + 1u); /* 21 snapshot reads, the 0x03 and 0x02 writes, the NACKed 0x14 index, nothing more */
-    /* The two completed writes keep their new values (the bus died after them, not before): the dimming-source flip of 0x02
-     * is in, the rest of the sequence is not - the documented partial-sequence state. */
-    assert(ea->model[0x02] == 0xFA && ea->model[0x03] == 0xED && ea->model[0x14] == (uint8_t)(0x14u * 7u));
-    assert(gKtz.chip[KtzChipB].init_ok); /* chip B ran the whole sequence */
-    assert(gEngine[KtzChipB].model[0x02] == 0xFA);
+    assert(a->boot[0x02 - KTZ_REG_FIRST] == 0xca && a->boot[0x11 - KTZ_REG_FIRST] == 0x77);
+    assert(!a->init_ok && a->init_restored && !b->init_ok && b->init_restored);
+    assert(ea->model[0x02] == 0xca && ea->model[0x11] == 0x77);
+    assert(eb->model[0x02] == 0xca && eb->model[0x11] == 0x77);
+}
+
+/* Bus deaths at each phase of an init job, and the state they leave: a rollback-write NACK keeps the mismatch record and
+ * the bus error side by side with init_restored unset (the writeback never confirmed); a compare-read NACK leaves the
+ * landed sequence in the chip with NO writeback (partial) while the partner still restores; a snapshot-read NACK ends the
+ * partner before any write; a verify re-read NACK leaves the rewrite unconfirmed. */
+static void test_init_bus_error_states(void)
+{
+    /* (a) full stage: chip A mismatches on 0x02, and its first rollback write then NACKs (transfers 0..20 are the
+     * snapshot, 21/22 the writes, 23..43 the compare reads). The bus error lands in error, the mismatch record stays,
+     * init_restored waits for a verified end that never comes; chip B still restores. */
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    setBootModel();
+    gEngine[KtzChipA].hold_writes_reg = 0x02;
+    gEngine[KtzChipA].nack_at = (int)(KTZ_REG_COUNT + KTZ_INIT_COUNT + KTZ_REG_COUNT); /* the first rollback write */
+    assert(tb371fc_ktz_init_seq(&gKtz, 1u) == 0);
+    runJob();
+    const KtzChip *a = &gKtz.chip[KtzChipA], *b = &gKtz.chip[KtzChipB];
+    const FakeEngine *ea = &gEngine[KtzChipA], *eb = &gEngine[KtzChipB];
+    assert(a->mismatch && (a->mismatch_mask & (1u << (0x02 - KTZ_REG_FIRST))));
+    assert(a->init_restoring && !a->init_restored && !a->init_ok);
+    assert(a->error == GeniErrBus && (a->error_status & GENI_M_GP_IRQ));
+    assert(gKtz.last_error == GeniErrBus);
+    assert(ea->model[0x02] == 0xca); /* nothing more went into the dying bus */
+    assert(ea->model[0x11] == 0x37); /* but the sequence's 0x11 landed before the mismatch was even seen */
+    assert(!b->init_ok && b->init_restored && b->error == KTZ_ERR_INIT_MISMATCH);
+    assert(eb->model[0x02] == 0xca && eb->model[0x11] == 0x77);
+
+    /* (b) stage 1: chip A's first compare read NACKs (transfers 0..20 snapshot, 21 the write). Chip A keeps the landed
+     * 0x02=0xDA with no writeback and no compare verdict; chip B, diverted by A's failure, still restores its boot value. */
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    setBootModel();
+    gEngine[KtzChipA].nack_at = (int)(KTZ_REG_COUNT + 1u);
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
+    runJob();
+    a = &gKtz.chip[KtzChipA];
+    b = &gKtz.chip[KtzChipB];
+    ea = &gEngine[KtzChipA];
+    eb = &gEngine[KtzChipB];
+    assert(a->ended && a->error == GeniErrBus);
+    assert(a->seq_done == 1u && !a->mismatch && !a->compared);
+    assert(!a->init_ok && !a->init_restored && !a->init_restoring); /* the partial, un-restored state */
+    assert(ea->model[0x02] == 0xDA);
+    assert(!b->init_ok && b->init_restored && b->error == KTZ_ERR_INIT_MISMATCH);
+    assert(eb->model[0x02] == 0xca);
+    assert(gKtz.last_error == GeniErrBus);
+
+    /* (c) stage 1: chip A NACKs inside the snapshot (nothing written yet anywhere): chip B still finishes its own
+     * snapshot (reads capture its untouched state for the boot image), then ends without a single write - both chips
+     * stay at their boot values, and B's boot image is usable by a later restore. */
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    setBootModel();
+    gEngine[KtzChipA].nack_at = 0;
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
+    runJob();
+    a = &gKtz.chip[KtzChipA];
+    b = &gKtz.chip[KtzChipB];
+    ea = &gEngine[KtzChipA];
+    eb = &gEngine[KtzChipB];
+    assert(a->ended && a->error == GeniErrBus && !a->init_ok && !a->init_restored && !a->init_restoring);
+    assert(ea->nw == 1u); /* the NACKed register index and nothing more */
+    assert(b->ended && b->error == GeniOk && !b->init_ok && !b->init_restored && !b->init_restoring);
+    assert(eb->nw == 2u * KTZ_REG_COUNT); /* its snapshot reads, then no write */
+    assert(b->boot_valid == 0x1fffffu);
+    assert(eb->model[0x02] == 0xca && eb->model[0x11] == 0x77);
+    assert(gKtz.job_failed && gKtz.last_error == GeniErrBus);
+
+    /* (d) stage 1: chip A's verify re-read after its rollback write NACKs (transfers 0..42 + the rollback write): the
+     * rewrite is unconfirmed, so init_restored stays unset while init_restoring names the interrupted writeback. */
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    setBootModel();
+    gEngine[KtzChipA].hold_writes_reg = 0x02;
+    gEngine[KtzChipA].nack_at = (int)(KTZ_REG_COUNT + 1u + KTZ_REG_COUNT + 1u);
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
+    runJob();
+    a = &gKtz.chip[KtzChipA];
+    b = &gKtz.chip[KtzChipB];
+    assert(a->mismatch && a->init_restoring && !a->init_restored && !a->init_ok);
+    assert(a->error == GeniErrBus);
+    assert(!b->init_ok && b->init_restored);
+    assert(gKtz.last_error == GeniErrBus);
+}
+
+/* bl.init restore: no snapshot, no compare - the boot values go straight back out (one write + one verify re-read per
+ * table entry) and the gate re-locks until an init verifies again. Without a boot image it refuses before any traffic. */
+static void test_init_restore(void)
+{
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    const unsigned traffic0 = gEngine[KtzChipA].nw + gEngine[KtzChipB].nw;
+    assert(tb371fc_ktz_init_restore(&gKtz) == KTZ_ERR_NO_BOOT);
+    assert(gKtz.job == KtzJobNone);
+    assert(gEngine[KtzChipA].nw + gEngine[KtzChipB].nw == traffic0); /* nothing went out */
+
+    runStage1Init(); /* the chips now hold 0x02=0xDA */
+    newJob();
+    const unsigned nw0 = gEngine[KtzChipA].nw;
+    assert(tb371fc_ktz_init_restore(&gKtz) == 0);
+    assert(gKtz.job == KtzJobRestore);
+    runJob();
+    for (unsigned c = 0; c < KtzChipCount; ++c) {
+        const FakeEngine *e = &gEngine[c];
+        const KtzChip *ch = &gKtz.chip[c];
+        /* One rollback write + one verify re-read per table entry; no snapshot reads, and the writeback is verified. */
+        assert(e->nw == nw0 + 3u * KTZ_INIT_COUNT);
+        expectWire(e, nw0 + 0u, 0u, 0x11u, 0x02u, 0xca, 2u);
+        expectWire(e, nw0 + 1u, 0u, 0x11u, 0x11u, 0x77, 2u);
+        assert(e->model[0x02] == 0xca && e->model[0x11] == 0x77);
+        assert(!ch->init_ok && ch->init_restored && !ch->init_restoring && ch->error == GeniOk);
+        assert(ch->boot[0x02 - KTZ_REG_FIRST] == 0xca && ch->boot[0x11 - KTZ_REG_FIRST] == 0x77);
+    }
+    assert(!gKtz.job_failed && gKtz.last_error == GeniOk);
+    /* The undo re-locks the gate: init_ok is clear after a restore. */
+    assert(tb371fc_ktz_set_level(&gKtz, 5u) == KTZ_ERR_INIT_GATE);
+    /* A verifying init opens it again - and reuses the boot image (no snapshot reads). */
+    newJob();
+    const unsigned nw1 = gEngine[KtzChipA].nw;
+    assert(tb371fc_ktz_init_seq(&gKtz, 1u) == 0);
+    runJob();
+    for (unsigned c = 0; c < KtzChipCount; ++c) {
+        assert(gKtz.chip[c].init_ok);
+        assert(gEngine[c].nw == nw1 + 2u + 2u * KTZ_REG_COUNT); /* two writes + compare reads, no snapshot */
+    }
+    assert(tb371fc_ktz_set_level(&gKtz, 5u) == 0);
+    runJob();
+}
+
+/* The set-level gate: refused with KTZ_ERR_INIT_GATE before any init, after a joint rollback and again after a restore -
+ * never once an init verified; a register read is never gated. */
+static void test_init_gate(void)
+{
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    unsigned traffic = gEngine[KtzChipA].nw + gEngine[KtzChipB].nw;
+    assert(tb371fc_ktz_set_level(&gKtz, 5u) == KTZ_ERR_INIT_GATE);
+    assert(gKtz.job == KtzJobNone);
+    assert(gEngine[KtzChipA].nw + gEngine[KtzChipB].nw == traffic); /* nothing went out */
+    assert(tb371fc_ktz_read_regs(&gKtz) == 0); /* reads stay open */
+    runJob();
+
+    /* A joint rollback (chip B holds the write this time) re-locks the gate. */
+    setBootModel();
+    gEngine[KtzChipB].hold_writes_reg = 0x02;
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
+    runJob();
+    assert(gKtz.chip[KtzChipA].init_restored && gKtz.chip[KtzChipB].init_restored);
+    assert(tb371fc_ktz_set_level(&gKtz, 5u) == KTZ_ERR_INIT_GATE);
+
+    /* A verifying init opens it. */
+    gEngine[KtzChipB].hold_writes_reg = -1;
+    newJob();
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
+    runJob();
+    assert(gKtz.chip[KtzChipA].init_ok && gKtz.chip[KtzChipB].init_ok);
+    assert(tb371fc_ktz_set_level(&gKtz, 5u) == 0);
+    runJob();
 }
 
 static void test_bus_error_converges(void)
@@ -554,11 +744,13 @@ static void test_bus_error_converges(void)
     assert(b->ended && b->read_ok && b->error == GeniOk && gEngine[KtzChipB].nw == 2u * KTZ_REG_COUNT);
     assert(gKtz.last_error == GeniErrBus && gKtz.errors == 1u);
 
-    /* A chip that does not answer the BL_EN read gets nothing written. */
-    const unsigned nwA = gEngine[KtzChipA].nw;
+    /* A chip that does not answer the BL_EN read gets nothing written (a verified init first: the gate must be open). */
+    gEngine[KtzChipA].nack_at = -1;
+    gEngine[KtzChipB].nack_at = -1;
+    runStage1Init();
     newJob();
     gEngine[KtzChipA].nack_at = 0;
-    gEngine[KtzChipB].nack_at = -1;
+    const unsigned nwA = gEngine[KtzChipA].nw;
     const uint8_t lsbA = gEngine[KtzChipA].model[KTZ_REG_BRT_LSB], msbA = gEngine[KtzChipA].model[KTZ_REG_BRT_MSB];
     gEngine[KtzChipA].model[KTZ_REG_BL_EN] = 0x00u;
     assert(tb371fc_ktz_set_level(&gKtz, 300u) == 0);
@@ -640,6 +832,7 @@ static void test_cancel_grace_before_abort(void)
 static void test_job_start_rejected_leaves_state(void)
 {
     assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    runStage1Init(); /* the gate */
     gEngine[KtzChipA].model[KTZ_REG_BL_EN] = 0xffu;
     gEngine[KtzChipB].model[KTZ_REG_BL_EN] = 0xffu;
     assert(tb371fc_ktz_set_level(&gKtz, 100u) == 0);
@@ -654,6 +847,8 @@ static void test_job_start_rejected_leaves_state(void)
 
     assert(tb371fc_ktz_read_regs(&gKtz) == -1);
     assert(tb371fc_ktz_set_level(&gKtz, 7u) == -1);
+    assert(tb371fc_ktz_init_seq(&gKtz, 1u) == -1);
+    assert(tb371fc_ktz_init_restore(&gKtz) == -1);
     assert(gKtz.job == KtzJobSetLevel && gKtz.level == 100u); /* not clobbered with the rejected job or level */
     assert(!gKtz.job_failed);
     assert(gKtz.chip[KtzChipA].step == stepA && gKtz.chip[KtzChipB].step == stepB);
@@ -671,8 +866,10 @@ static void test_job_start_rejected_leaves_state(void)
 static void test_bl_en_readback_boundaries(void)
 {
     assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    runStage1Init(); /* the gate */
     gEngine[KtzChipA].model[KTZ_REG_BL_EN] = 0x00u;
     gEngine[KtzChipB].model[KTZ_REG_BL_EN] = 0x01u;
+    const unsigned nwA0 = gEngine[KtzChipA].nw;
     const uint8_t lsbA = gEngine[KtzChipA].model[KTZ_REG_BRT_LSB], msbA = gEngine[KtzChipA].model[KTZ_REG_BRT_MSB];
     assert(tb371fc_ktz_set_level(&gKtz, 100u) == 0);
     runJob();
@@ -681,9 +878,9 @@ static void test_bl_en_readback_boundaries(void)
     const FakeEngine *ea = &gEngine[KtzChipA], *eb = &gEngine[KtzChipB];
     /* Chip A: the BL_EN read answered 0x00 and nothing else went out. */
     assert(a->ended && !a->write_ok && a->error == KTZ_ERR_BL_SINKS_OFF);
-    assert(ea->nw == 2u); /* the register index, the chip's 0x00 answer, and nothing after it */
-    expectWire(ea, 0u, 0u, 0x11u, KTZ_REG_BL_EN, 0u, 1u);
-    expectWire(ea, 1u, 1u, 0x11u, 0x00u, 0u, 1u);
+    assert(ea->nw == nwA0 + 2u); /* the register index, the chip's 0x00 answer, and nothing after it */
+    expectWire(ea, nwA0 + 0u, 0u, 0x11u, KTZ_REG_BL_EN, 0u, 1u);
+    expectWire(ea, nwA0 + 1u, 1u, 0x11u, 0x00u, 0u, 1u);
     assert(ea->model[KTZ_REG_BL_EN] == 0x00u);
     assert(ea->model[KTZ_REG_BRT_LSB] == lsbA && ea->model[KTZ_REG_BRT_MSB] == msbA);
     /* Chip B read 0x01: its single sink stays and bit 6 goes on top, then the pair. */
@@ -716,11 +913,24 @@ static void test_unusable_engine(void)
     assert(!gKtz.chip[KtzChipB].read_ok && gKtz.chip[KtzChipB].ended);
     assert(gKtz.chip[KtzChipB].error == KTZ_ERR_NO_ENGINE && gKtz.last_error == KTZ_ERR_NO_ENGINE);
     assert(gEngine[KtzChipB].writes == writesB && gEngine[KtzChipB].nw == 0u);
-    assert(tb371fc_ktz_set_level(&gKtz, 8u) == 0);
+
+    /* An init job is judged jointly: with chip B unreachable, chip A ends after its snapshot without writing a byte (the
+     * half-screens must not sit in different dimming modes), and the gate then refuses set-level. */
+    setBootModel();
+    newJob();
+    const unsigned nwA0 = gEngine[KtzChipA].nw;
+    assert(tb371fc_ktz_init_seq(&gKtz, 0u) == 0);
     runJob();
-    assert(gKtz.chip[KtzChipA].write_ok && !gKtz.chip[KtzChipB].write_ok);
+    assert(!tb371fc_ktz_busy(&gKtz));
+    const KtzChip *a = &gKtz.chip[KtzChipA];
+    assert(a->ended && !a->init_ok && !a->init_restored && !a->init_restoring && a->error == GeniOk);
+    /* its snapshot reads (untouched state, kept as the boot image), then nothing */
+    assert(gEngine[KtzChipA].nw == nwA0 + 2u * KTZ_REG_COUNT);
+    assert(a->boot_valid == 0x1fffffu && a->boot[0x02 - KTZ_REG_FIRST] == 0xca);
+    assert(gEngine[KtzChipA].model[0x02] == 0xca); /* untouched */
     assert(gEngine[KtzChipB].writes == writesB);
-    assert(gKtz.last_error == KTZ_ERR_NO_ENGINE);
+    assert(gKtz.job_failed && gKtz.last_error == KTZ_ERR_NO_ENGINE);
+    assert(tb371fc_ktz_set_level(&gKtz, 8u) == KTZ_ERR_INIT_GATE);
 
     /* Should a job ever reach an engine geni_i2c_prepare rejected, it ends there without one register access. */
     const unsigned accessB = gEngine[KtzChipB].reads + gEngine[KtzChipB].writes;
@@ -752,7 +962,10 @@ int main(void)
     test_level_clamp();
     test_read_regs_sequence_and_parsing();
     test_init_seq_wire_and_boot_image();
-    test_init_verify_mismatch_rolls_back();
+    test_init_joint_rollback();
+    test_init_bus_error_states();
+    test_init_restore();
+    test_init_gate();
     test_bus_error_converges();
     test_timeout_converges();
     test_cancel_grace_before_abort();

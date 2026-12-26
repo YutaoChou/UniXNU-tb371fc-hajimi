@@ -12,27 +12,44 @@
 // it clear, bit 6 of BL_EN (0x08); a BL_EN read-back with all six current-sink
 // enables clear (bits 5:0 == 0, e.g. the chip unpowered) is refused with
 // KTZ_ERR_BL_SINKS_OFF instead of lighting bit 6 into it. That proved not to
-// move the LED current: the boot loader leaves BL_CFG1 (0x02) at 0xCA with the
-// chip dimming from its PWM input, so I2C brightness writes are accepted but
-// ignored. Stage two adds the stock kernel's init sequence (ktz_init_seq,
-// vendor ktz8866a.c:350-354) as a first-class job with its own safety net:
-// every chip's 0x01..0x15 are read into boot before the sequence goes out, the
-// sequence is verified by a full re-read, and a chip that does not read back
-// the written values gets its boot values rewritten over the sequence
-// (init_restored) - the experiment either sticks or leaves the boot
-// configuration exactly as it found it. The boot table and the old->new diff
-// land in the kernel log, and bl.regs prints both tables. The bias registers
-// the chip B probe also writes (0x09/0x0C/0x0D/0x0E) are deliberately kept out:
-// the read-back shows a working, per-chip different bias configuration. The
-// shared enable GPIOs hwen=54/enp=77/enn=78 stay exactly as the boot loader
-// drove them. The driver is dormant unless a boot-arg or a debug-port command
-// asks for it:
+// move the LED current. WHY is a hypothesis to test, not a fact: the boot
+// loader leaves BL_CFG1 (0x02) at 0xCA - exactly bit 4 away from the 0xDA the
+// TB371FC stock kernel writes for this machine's panel (the generic huanqin
+// driver's 0xFA adds bit 5 on top) - and bits 5:4 of BL_CFG1 read like a
+// dimming-source select; but mainline never writes 0x02 and both TB371FC
+// mainline ports dim with brightness-pair-only writes, so the causal story is
+// unproven. Stage two therefore writes the TB371FC-aligned values in isolated
+// stages (Tb371fcKtz8866.h carries the full provenance):
+//   bl.init          stage 1: ONLY 0x02=0xDA goes out (one register, exactly
+//                    one attributable bit vs boot); then bl.level shows
+//                    whether the screen follows the brightness registers
+//                    (boot left 259/2047, about 13%)
+//   bl.init full     stage 2: adds BL_OPTION2 0x11=0x37
+// Each run snapshots 0x01..0x15 first - the boot image is captured once per
+// boot, later runs reuse it instead of re-snapshotting chips this driver may
+// already have changed - then writes, re-reads and compares, and the verdict
+// is JOINT: a mismatch on either chip (or a chip failing on the bus) sends
+// BOTH chips into rewriting their boot values over the sequence, so the two
+// half-screens never sit in different dimming modes; init_restored is set
+// only after the rewrite re-verifies, and a bus death mid-sequence leaves a
+// partial, un-restored state that the log and the bl snapshot name as such.
+//   bl.init restore  rewrites the boot values with no snapshot and no compare
+//                    - the undo for a sequence that reads back fine but
+//                    misbehaves; the other undo is a reboot (verified to
+//                    return every register to its boot value).
+// The boot table and the old->new diff land in the kernel log, and bl.regs
+// prints both tables. The bias registers the chip B probe also writes
+// (0x09/0x0C/0x0D/0x0E) are deliberately kept out: the read-back shows a
+// working, per-chip different bias configuration. The shared enable GPIOs
+// hwen=54/enp=77/enn=78 stay exactly as the boot loader drove them. The
+// driver is dormant unless a boot-arg or a debug-port command asks for it:
 //   tb371-bl-level=N   N 0..1023: bring the buses up, run the init sequence once, set that brightness
 //   tb371-bl=1         bring the buses up and read registers 0x01..0x15 only (still no writes)
 // Without either boot-arg nothing is mapped, no clock is voted and no I2C byte
-// moves; the debug port's bl.regs / bl.level / bl.init commands
-// (J716fUsbDebugCdc.cpp) reach the same bring-up, and bl.init runs the
-// sequence on demand on an already-brought-up bus.
+// moves; the debug port's bl.regs / bl.level / bl.init [full|restore] commands
+// (J716fUsbDebugCdc.cpp) reach the same bring-up, and bl.init runs the staged
+// sequence on demand on an already-brought-up bus. A set-level is refused
+// (KTZ_ERR_INIT_GATE) until an init has verified on every ready chip.
 //
 // MUTUALLY EXCLUSIVE with tb371-backlight=1 stage one (Tb371fcBacklight.cpp):
 // that service drives the same shared gpio54/HWEN (plus enp=77/enn=78) and
@@ -61,7 +78,8 @@ namespace {
 
 constexpr uint32_t kPollUs = 250u;
 // A set-level job is at most 4 transfers per chip; a register read is 21; an init
-// job is 47 plus up to 5 rollback writes. Each transfer self-expires at
+// job is at most 48 (21 snapshot + 2 writes + 21 compare + 2 rollback + 2 verify
+// re-reads) and a restore 4. Each transfer self-expires at
 // TB371FC_KTZ_XFER_TIMEOUT_US (20 ms, with a cancel grace of its own), so a full
 // job of nothing but timeouts stays under this ceiling; the guard only stops a
 // wedged pump.
@@ -75,7 +93,7 @@ struct Window {
 Window gGcc, gSe[KtzChipCount], gTlmm;
 Tb371fcKtz8866 gKtz;
 unsigned gBrought;          // one-shot bring-up ran (0/1)
-unsigned gInited;           // one-shot init sequence ran (0/1)
+unsigned gInited;           // one-shot init job of this boot started for real (0/1; set only after the job started)
 unsigned gReadyMask;        // engines geni_i2c_prepare accepted
 int32_t gStage;             // 1 mapped, 2 clocks, 3 rcg, 4 pins, 5 prepared, 6 job done; <0 failure
 int32_t gLastError;         // GeniOk or the last job's failure code
@@ -311,12 +329,14 @@ unsigned bringUp() {
     return gReadyMask;
 }
 
-// Starts a job if the state machine is idle; returns 0, or -1 while one runs.
-int startJob(unsigned job, unsigned level) {
+// Starts a job if the state machine is idle; returns 0, or the core's refusal (a job running = -1, the set-level
+// gate = KTZ_ERR_INIT_GATE, a restore without a boot image = KTZ_ERR_NO_BOOT).
+int startJob(unsigned job, unsigned level, unsigned full) {
     ++gJobs;
     int rc;
     if (job == KtzJobReadRegs) rc = tb371fc_ktz_read_regs(&gKtz);
-    else if (job == KtzJobInit) rc = tb371fc_ktz_init_seq(&gKtz);
+    else if (job == KtzJobInit) rc = tb371fc_ktz_init_seq(&gKtz, full);
+    else if (job == KtzJobRestore) rc = tb371fc_ktz_init_restore(&gKtz);
     else rc = tb371fc_ktz_set_level(&gKtz, level);
     if (rc) {
         --gJobs;
@@ -357,8 +377,9 @@ size_t appendRegTable(char *out, size_t cap, size_t pos, const uint8_t *regs, ui
 }
 
 // The per-chip story of one init run, into the kernel log: the boot table it read first (the restore reference), what the
-// sequence changed (old->new), and whether the compare verified the sequence or rolled it back.
-void logInitChip(unsigned c) {
+// sequence changed (old->new), every register whose compare mismatched with its expected/read pair, and whether the compare
+// verified, the boot values were rewritten (and re-verified), or the job ended early with part of the sequence landed.
+void logInitChip(unsigned c, unsigned count) {
     static const char *const kTag[KtzChipCount] = {"a", "b"};
     const KtzChip &ch = gKtz.chip[c];
     char line[256];
@@ -368,9 +389,12 @@ void logInitChip(unsigned c) {
     pos = appendRegTable(line, sizeof(line), pos, ch.boot, ch.boot_valid);
     IOLog("%s\n", line);
 
+    const char *state = ch.init_restored ? "restored"
+                        : ch.init_restoring ? "writeback incomplete"
+                        : ch.seq_done ? "ended early, partial sequence, NOT restored"
+                        : "ended early";
     pos = 0;
-    n = snprintf(line, sizeof(line), "[TB371FC ktz] init %s %s:", kTag[c],
-                 ch.init_restored ? "restored" : (ch.init_ok ? "changed" : "ended early"));
+    n = snprintf(line, sizeof(line), "[TB371FC ktz] init %s %s:", kTag[c], ch.init_ok ? "changed" : state);
     if (n > 0 && static_cast<size_t>(n) < sizeof(line)) pos = static_cast<size_t>(n);
     for (unsigned r = 0; r < KTZ_REG_COUNT; ++r) {
         const uint32_t bit = 1u << r;
@@ -380,63 +404,107 @@ void logInitChip(unsigned c) {
     }
     IOLog("%s\n", line);
 
+    pos = 0;
+    n = snprintf(line, sizeof(line), "[TB371FC ktz] init %s compare:", kTag[c]);
+    if (n > 0 && static_cast<size_t>(n) < sizeof(line)) pos = static_cast<size_t>(n);
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned r = ktz_init_seq[i][0] - KTZ_REG_FIRST;
+        if (!(ch.mismatch_mask & (1u << r))) continue;
+        n = snprintf(line + pos, sizeof(line) - pos, " %02x exp=%02x read=%02x", KTZ_REG_FIRST + r, ktz_init_seq[i][1],
+                     (ch.valid & (1u << r)) ? ch.regs[r] : (uint8_t)0);
+        if (n > 0 && static_cast<size_t>(n) < sizeof(line) - pos) pos += static_cast<size_t>(n);
+    }
+    IOLog("%s\n", line);
+
     IOLog("[TB371FC ktz] init %s: %s err=%d\n", kTag[c],
-          ch.init_ok ? "verified" : (ch.init_restored ? "mismatch, boot values rewritten" : "failed"),
+          ch.init_ok ? "verified"
+                     : (ch.init_restored ? "boot values rewritten"
+                                         : (ch.init_restoring ? "writeback incomplete" : "failed")),
           ch.error);
 }
 
-// Runs the stock init sequence to completion (bring-up must have happened first). One-shot per boot unless forced: the
-// brightness-write paths call it with force=false right before their first set-level job, the debug port's bl.init with
-// force=true. A set-level job still draining when this runs gets a bounded wait, not a lost init.
-void runInitOnce(bool force) {
-    const bool ran = __atomic_exchange_n(&gInited, 1u, __ATOMIC_ACQ_REL);
-    if (ran && !force) return;
-    if (!gReadyMask) return;
+// Runs the init sequence to completion (bring-up must have happened first): stage 1 by default, both table entries with
+// full. The automatic run before the first brightness write happens once per boot and only counts once the job actually
+// STARTED (gInited; a run whose start kept failing gives the claim back, so a later set-level can try the init again);
+// the debug port's bl.init / bl.init full always run. Returns 0 when both chips verified, -3 when the run was skipped
+// (the job slot stayed busy), -4 when it ran but did not verify on both chips (or did not settle).
+int runInitOnce(bool force, unsigned full) {
+    if (!gReadyMask) return -3;
+    if (!force && __atomic_exchange_n(&gInited, 1u, __ATOMIC_ACQ_REL)) return 0;
     int rc = -1;
     for (unsigned i = 0; i < 40u; ++i) {
-        rc = startJob(KtzJobInit, 0u);
+        rc = startJob(KtzJobInit, 0u, full);
         if (rc == 0) break;
         IODelay(500);
     }
     if (rc) {
-        IOLog("[TB371FC ktz] init: a job stayed busy, skipped this boot\n");
-        return;
+        if (!force) __atomic_store_n(&gInited, 0u, __ATOMIC_RELEASE); // claim given back: a later run may try again
+        IOLog("[TB371FC ktz] init: a job stayed busy, skipped\n");
+        return -3;
     }
+    if (force) __atomic_store_n(&gInited, 1u, __ATOMIC_RELEASE); // claimed only now: the job really started
     const bool settled = pumpJob();
     gLastError = gKtz.last_error;
-    if (gKtz.job != KtzJobNone) {
-        // The pump ceiling hit without convergence: drop the job so callers stay usable.
-        gKtz.job = KtzJobNone;
-        ++gJobErrors;
-        IOLog("[TB371FC ktz] init: pump ceiling hit, job abandoned\n");
-        return;
+    if (!settled) {
+        finishJob("init"); // the pump ceiling hit: finishJob logs it and drops the job so callers stay usable
+        return -4;
     }
-    for (unsigned c = 0; c < KtzChipCount; ++c) logInitChip(c);
+    for (unsigned c = 0; c < KtzChipCount; ++c) logInitChip(c, gKtz.full ? KTZ_INIT_COUNT : KTZ_INIT_STAGE1);
     if (gKtz.job_failed) ++gJobErrors;
     const bool ok = gKtz.chip[KtzChipA].init_ok && gKtz.chip[KtzChipB].init_ok;
-    IOLog("[TB371FC ktz] init: %s xfer=%u joberr=%u\n", settled ? (ok ? "ok" : "not verified") : "unsettled",
+    IOLog("[TB371FC ktz] init%s: %s xfer=%u joberr=%u\n", full ? " full" : "", ok ? "ok" : "not verified",
           gKtz.transfers, gJobErrors);
-    if (ok && settled) gStage = 6;
+    if (ok) gStage = 6;
+    return ok ? 0 : -4;
 }
 
 }  // namespace
 
+// 0 applied; -1 bring-up failed; -2 a job is already running; -3 the init before it was skipped (a job stayed busy);
+// -4 init not in place (skipped-run failure or the core's KTZ_ERR_INIT_GATE: a ready chip has no verified init);
+// -5 the level job failed or did not settle.
 extern "C" int tb371fc_ktz8866_set(unsigned level) {
     if (!bringUp()) return -1;
-    runInitOnce(false);
-    if (startJob(KtzJobSetLevel, level)) return -2;
+    const int rc = runInitOnce(false, 0u);
+    if (rc) return (rc == -3) ? -3 : -4;
+    const int src = startJob(KtzJobSetLevel, level, 0u);
+    if (src == KTZ_ERR_INIT_GATE) return -4;
+    if (src) return -2;
     const bool settled = pumpJob();
     finishJob("set-level");
-    return (!settled || gKtz.job_failed) ? -3 : 0;
+    return (!settled || gKtz.job_failed) ? -5 : 0;
 }
 
-// The debug port's bl.init: bring-up plus the stock init sequence, forced when asked (the one-shot guard only
-// covers the automatic run before the first brightness write). Returns 0 when both chips verified the sequence.
-extern "C" int tb371fc_ktz8866_init_seq(unsigned force) {
+// The debug port's bl.init [full]: bring-up plus the init sequence, always a fresh run (stage 1 without the argument -
+// only 0x02=0xDA; both table entries with "full"). Returns 0 when both chips verified; -1 bring-up failed; -2 skipped
+// (a job stayed busy); -3 mismatch (both chips got their boot values rewritten); -4 bus error or unsettled; -5 no engine.
+extern "C" int tb371fc_ktz8866_init_seq(unsigned full) {
     if (!bringUp()) return -1;
-    runInitOnce(force != 0u);
-    if (!gKtz.chip[KtzChipA].ready && !gKtz.chip[KtzChipB].ready) return -2;
-    return (gKtz.chip[KtzChipA].init_ok && gKtz.chip[KtzChipB].init_ok) ? 0 : -3;
+    const int rc = runInitOnce(true, full ? 1u : 0u);
+    if (rc == -3) return -2;
+    if (gKtz.chip[KtzChipA].init_ok && gKtz.chip[KtzChipB].init_ok) return 0;
+    if (!gKtz.chip[KtzChipA].ready && !gKtz.chip[KtzChipB].ready) return -5;
+    return (gLastError == KTZ_ERR_INIT_MISMATCH) ? -3 : -4;
+}
+
+// The debug port's bl.init restore: write the boot values back over the sequence with no snapshot and no compare - the
+// undo for a sequence that reads back consistent but misbehaves on the screen. The other undo is a reboot (verified to
+// return every register to its boot value). Returns 0 restored; -1 bring-up failed; -2 a job is already running;
+// -3 no boot snapshot (run bl.init first); -4 the restore failed or did not settle.
+extern "C" int tb371fc_ktz8866_init_restore(void) {
+    if (!bringUp()) return -1;
+    bool any = false;
+    for (unsigned c = 0; c < KtzChipCount; ++c) {
+        const KtzChip &ch = gKtz.chip[c];
+        for (unsigned i = 0; i < KTZ_INIT_COUNT; ++i) {
+            any = any || ((ch.boot_valid >> (ktz_init_seq[i][0] - KTZ_REG_FIRST)) & 1u) != 0u;
+        }
+    }
+    if (!any) return -3;
+    if (startJob(KtzJobRestore, 0u, 0u)) return -2;
+    const bool settled = pumpJob();
+    finishJob("restore");
+    return (!settled || gKtz.job_failed) ? -4 : 0;
 }
 
 extern "C" int tb371fc_ktz8866_regs(char *out, size_t cap) {
@@ -445,7 +513,7 @@ extern "C" int tb371fc_ktz8866_regs(char *out, size_t cap) {
         snprintf(out, cap, "[usb] BLREGS: bring-up failed stg=%d\r\n", gStage);
         return -1;
     }
-    if (startJob(KtzJobReadRegs, 0u)) {
+    if (startJob(KtzJobReadRegs, 0u, 0u)) {
         snprintf(out, cap, "[usb] BLREGS: a job is already running\r\n");
         return -2;
     }
@@ -478,12 +546,13 @@ extern "C" void tb371fc_ktz8866_snapshot(char *out, size_t cap) {
     if (!out || cap == 0u) return;
     snprintf(out, cap,
              "[usb] BLKTZ: stg=%d ready=0x%x lvl=%u jobs=%u ok=%u joberr=%u err=%d "
-             "xfer=%u a:ro=%u wo=%u b:ro=%u wo=%u inited=%u initok=0x%x initres=0x%x\r\n",
+             "xfer=%u a:ro=%u wo=%u b:ro=%u wo=%u inited=%u initok=0x%x initres=0x%x initing=0x%x\r\n",
              gStage, gReadyMask, gLogLevel, gJobs, gLevels, gJobErrors, gLastError,
              gKtz.transfers, gKtz.chip[KtzChipA].read_ok, gKtz.chip[KtzChipA].write_ok,
              gKtz.chip[KtzChipB].read_ok, gKtz.chip[KtzChipB].write_ok, gInited,
              (gKtz.chip[KtzChipA].init_ok ? 1u : 0u) | (gKtz.chip[KtzChipB].init_ok ? 2u : 0u),
-             (gKtz.chip[KtzChipA].init_restored ? 1u : 0u) | (gKtz.chip[KtzChipB].init_restored ? 2u : 0u));
+             (gKtz.chip[KtzChipA].init_restored ? 1u : 0u) | (gKtz.chip[KtzChipB].init_restored ? 2u : 0u),
+             (gKtz.chip[KtzChipA].init_restoring ? 1u : 0u) | (gKtz.chip[KtzChipB].init_restoring ? 2u : 0u));
 }
 
 // Boot-time entry: dormant unless tb371-bl-level or tb371-bl appears. Called
@@ -500,16 +569,17 @@ extern "C" void tb371fc_ktz8866_probe(void) {
     if (!bringUp()) return;
 
     if (haveLevel) {
-        runInitOnce(false);  // the stock sequence, once, before this boot's first brightness write
-        if (startJob(KtzJobSetLevel, level) == 0) {
+        const int rc = runInitOnce(false, 0u);  // the stock-aligned sequence, once, before this boot's first brightness write
+        if (rc) IOLog("[TB371FC ktz] init not in place rc=%d: set-level will be refused\n", rc);
+        if (startJob(KtzJobSetLevel, level, 0u) == 0) {
             pumpJob();
             finishJob("set-level");
         } else {
-            IOLog("[TB371FC ktz] set-level: job busy at start\n");
+            IOLog("[TB371FC ktz] set-level: refused (no verified init) or job busy\n");
         }
     }
     if (haveProbe) {
-        if (startJob(KtzJobReadRegs, 0u) == 0) {
+        if (startJob(KtzJobReadRegs, 0u, 0u) == 0) {
             pumpJob();
             finishJob("read-regs");
             IOLog("[TB371FC ktz] regs a valid=0x%05x b valid=0x%05x\n", gKtz.chip[KtzChipA].valid,
