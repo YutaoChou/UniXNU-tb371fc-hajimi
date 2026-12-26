@@ -92,6 +92,7 @@ extern void tb371fc_bt_snapshot(char *buf, size_t cap) __attribute__((weak_impor
 extern void tb371fc_ktz8866_snapshot(char *buf, size_t cap) __attribute__((weak_import));
 extern int tb371fc_ktz8866_regs(char *buf, size_t cap) __attribute__((weak_import));
 extern int tb371fc_ktz8866_set(unsigned level) __attribute__((weak_import));
+extern int tb371fc_ktz8866_init_seq(unsigned force) __attribute__((weak_import));
 
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_events = 0;
@@ -768,7 +769,7 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strEq(raw, "features")) {
         s.reply.writeStr("FEATURES: ping help status info uptime ps cat ls cpufreq battery gpu dpu bl wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl [bl.regs | bl.level <0..1023>] wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl [bl.regs | bl.level <0..1023> | bl.init] wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint32_t cpus = &armcpu_smp_running ? armcpu_smp_running : 0u;
         const uint32_t edge = &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0u;
@@ -1153,6 +1154,18 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             const int rc = tb371fc_ktz8866_set(level);
             snprintf(buf, sizeof(buf), "[usb] BLLEVEL: level=%u rc=%d (%s)\r\n", level, rc,
                      rc == 0 ? "applied" : "failed");
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "bl.init")) {
+        /* Run the stock KTZ8866 init sequence now: snapshot 0x01..0x15, write it, re-read and compare (a chip that does not
+         * read back the written values gets its boot values rewritten). "bl.init" forces a fresh run; the boot-arg and
+         * bl.level paths run it once on their own before their first brightness write. */
+        if (!&tb371fc_ktz8866_init_seq) {
+            s.reply.writeStr("[usb] BLINIT: unavailable\r\n");
+        } else {
+            const int rc = tb371fc_ktz8866_init_seq(1u);
+            snprintf(buf, sizeof(buf), "[usb] BLINIT: rc=%d (%s)\r\n", rc,
+                     rc == 0 ? "both chips verified" : (rc == -3 ? "mismatch or chip failed" : "not taken"));
             s.reply.writeStr(buf);
         }
     } else if (strEq(raw, "wifi") || strEq(raw, "wifi.status")) {
