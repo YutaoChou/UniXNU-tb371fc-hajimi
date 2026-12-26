@@ -1214,8 +1214,9 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
    * (combined-13, 2026-12-26: CommCenterMobileHelper 173, containermanagerd 164, accessoryupdaterd 88,
    * iconservicesagent 71 exits in ten minutes, each a SIGILL/SIGTRAP that ReportCrash then symbolicates: all
    * three A77 cores 82% busy and the compositor down to one swap a second). com.apple.CommCenter is on
-   * upstream's list but stays enabled here: Wi-Fi is this board's hard-won feature. disable-watchdogd=1
-   * disables the watchdog alone. */
+   * upstream's list but stays enabled here: Wi-Fi is this board's hard-won feature. iconservicesagent stays
+   * enabled too: combined-16n (2026-12-26 13:11) showed that with it disabled the home screen comes up without
+   * a single app icon. disable-watchdogd=1 disables the watchdog alone. */
   unsigned lite = 0, noWd = 0;
   PE_parse_boot_argn("lite", &lite, sizeof(lite));
   PE_parse_boot_argn("disable-watchdogd", &noWd, sizeof(noWd));
@@ -1262,7 +1263,6 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
           "com.apple.modelcatalogd",
           /* TB371FC crash loop after the first Wi-Fi association (labels from the 21H461 launchd cache). */
           "com.apple.CommCenterMobileHelper",
-          "com.apple.iconservices.iconservicesagent",
           "com.apple.liveactivitiesd",
           "com.apple.accessoryupdaterd",
           "com.apple.nehelper",
@@ -1270,8 +1270,9 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
       };
       /* lite=2, the tablet profile: no Apple account, no cellular, cameras or sensors either, so the
        * analytics, iCloud/push/Find My, Siri, Health/News/Weather/Game and index-building daemons have nothing
-       * to serve. mobileassetd and softwareupdated are here because with Wi-Fi up they are the two that would
-       * download the most. Labels verified against the 21H461 launchd cache. Left on: appstored/itunesstored
+       * to serve. softwareupdated is here because with Wi-Fi up it would download the most; mobileassetd
+       * stays on (combined-16n, 2026-12-26: first candidate for the missing icons, not worth the risk).
+       * Labels verified against the 21H461 launchd cache. Left on: appstored/itunesstored
        * (App Store on demand), timed (NTP now that there is a network), logd, notifications, Spotlight app index,
        * mobileactivationd (unknown whether SpringBoard blocks on it). */
       static const char *const kTabletJobs[] = {
@@ -1287,7 +1288,6 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
           "com.apple.diagnosticd",
           "com.apple.logd_reporter",
           "com.apple.contextstored",
-          "com.apple.mobileassetd",
           "com.apple.mobile.softwareupdated",
           "com.apple.apsd",
           "com.apple.syncdefaultsd",
