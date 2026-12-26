@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7970,6 +7970,274 @@
+@@ -7970,6 +7970,306 @@
  	vnode_put(vp);
  }
  
@@ -270,12 +270,44 @@
 +		}
 +	}
 +	printf("[J716F skip-setup] seeded plists=%u failed=%u err=%d\n", written, failed, err);
++
++	/*
++	 * ngpu-debug=<name>,<name>: the empty files under /private/var/ngpu/debug that the GPU plugin's own switches are
++	 * (the plugin reads them when a process starts). iPadOS has no shell to make them. Only the names below are made.
++	 */
++	char switches[96] = {};
++	if (PE_parse_boot_argn("ngpu-debug", switches, sizeof(switches))) {
++		static const char *const known[] = {"draw-stats", "texture-log", "source-race", "encode-thread",
++		    "no-encode-thread", "no-surface-flush", "no-answer-cache"};
++		int e = j716f_skip_setup_mkdir(p, scratch, "/private/var/ngpu", 0);
++		if (!e) {
++			e = j716f_skip_setup_mkdir(p, scratch, "/private/var/ngpu/debug", 0);
++		}
++		const char *at = switches;
++		unsigned made = 0;
++		while (!e && at && *at) {
++			const char *comma = strchr(at, ',');
++			size_t n = comma ? (size_t)(comma - at) : strlen(at);
++			for (size_t k = 0; n && k < sizeof(known) / sizeof(known[0]); ++k) {
++				if (strlen(known[k]) == n && strncmp(at, known[k], n) == 0) {
++					char path[80];
++					snprintf(path, sizeof(path), "/private/var/ngpu/debug/%s", known[k]);
++					e = j716f_skip_setup_write(path, NULL, 0, ctx);
++					if (!e) {
++						made++;
++					}
++				}
++			}
++			at = comma ? comma + 1 : NULL;
++		}
++		printf("[J716F skip-setup] ngpu-debug: files=%u err=%d\n", made, e);
++	}
 +}
 +
  static int
  native_owner_data_prepare(proc_t p, user_addr_t scratch)
  {
-@@ -8030,6 +8298,7 @@
+@@ -8030,6 +8330,7 @@
  	if (!error) native_owner_data_stage = 4;
  	if (!error) native_gpu_addon_prepare(p, scratch);
  	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
