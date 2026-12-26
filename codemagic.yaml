@@ -82,7 +82,7 @@ workflows:
         script: |
           set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
-          brew install --formula dtc llvm lld cmake mtools
+          brew install --formula dtc llvm lld cmake mtools ninja
           # Homebrew 6 cannot even tap blacktop/tap: it validates the tap's unparseable casks at tap time. Bypass brew
           # for ipsw — the core only needs the binary on PATH — and take the upstream macOS arm64 release tarball.
           if ! command -v ipsw; then
