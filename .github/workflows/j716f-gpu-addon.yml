@@ -280,8 +280,10 @@ jobs:
                               '-b', os.environ.get('XPAD_DEVICE_BRANCH', 'xpad/addon-pipeperf'), str(device_repo)], check=True)
           applied = []
           for patch in sorted(Path(device_repo, 'patches', 'unixnu-core').glob('0005-*.patch')):
-              subprocess.run(['git', '-C', 'drivers/AdrenoMetal', 'apply', '--check', str(patch)], check=True)
-              subprocess.run(['git', '-C', 'drivers/AdrenoMetal', 'apply', str(patch)], check=True)
+              # The device patches are core-root relative (a/drivers/AdrenoMetal/...): strip three components so they
+              # apply inside the submodule checkout.
+              subprocess.run(['git', '-C', 'drivers/AdrenoMetal', 'apply', '--check', '-p3', str(patch)], check=True)
+              subprocess.run(['git', '-C', 'drivers/AdrenoMetal', 'apply', '-p3', str(patch)], check=True)
               applied.append(patch.name)
           print('PASS: applied device AdrenoMetal patches:', applied)
 
