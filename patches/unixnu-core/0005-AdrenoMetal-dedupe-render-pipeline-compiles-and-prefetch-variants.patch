@@ -1,0 +1,190 @@
+From: Denis0x00 <148704309+Denis0x00@users.noreply.github.com>
+Subject: [PATCH 5/5] AdrenoMetal: dedupe render pipeline compiles and prefetch their variants
+
+Start-of-run jank's root: a render pipeline state compiles synchronously on the
+caller's thread (the asynchronous forms too), iPadOS keeps no system-wide
+pipeline cache, and every process is a full cold start, so an app's first
+minutes pay the same compile again in each process that asks.
+
+Two reliefs, each with its own /private/var/ngpu/debug file switch (the same
+pattern as no-answer-cache and no-encode-thread; the file present turns the
+relief off, both are on otherwise):
+
+- no-pipe-dedupe: a process-wide table keys a made state by a hash of
+  everything renderDescriptor copies (function handles and linked functions,
+  the eight colour attachments with their blend words, depth/stencil formats,
+  samples, topology, rasterization, the vertex descriptor's attributes and
+  layouts, the tessellation block) plus the option bits and the binaryArchives
+  count, and returns it for every later equal descriptor of the process. A
+  refusal is never cached. The states are never evicted, as Metal clients keep
+  pipeline states for their process's life.
+
+- no-pipe-prefetch: the first bind of a state whose prefetch has not run yet
+  queues one throwaway re-make of its descriptor on a QOS_BACKGROUND thread
+  and releases it at once. The ABI names no lowering of a stage and no draw
+  raster class, so the probe re-walks the state's own creation path with warm
+  caches: the archive Registry's prepare step seeds the render record and the
+  stage translations into the cache store, and the state's main VkPipelines
+  are made where "neither made nor being made, so a second call makes
+  nothing". Once per state, silent on refusal, and skipped for descriptors
+  with binaryArchives (their blobs would be retained by the copy).
+
+The kernel side names both switches in the ngpu-debug whitelist (the
+j716f-skip-setup patch).
+---
+diff --git a/drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm b/drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm
+index f98bb57..75891c8 100644
+--- a/drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm
++++ b/drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm
+@@ -1986,12 +1986,23 @@ - (void)dealloc {DetailSpan timing(10,(uintptr_t)_handle);nmb_compute_pipeline_r
+ - (NSUInteger)maxTotalThreadsPerThreadgroup {return nmb_compute_pipeline_max_threads(_handle);}
+ - (NSUInteger)threadExecutionWidth {return nmb_compute_pipeline_execution_width(_handle);}
+ @end
++// Pipeline-compile relief switches (the reliefs themselves live below pipelineArchives, where the descriptor helpers
++// are): the same file-switch pattern as no-encode-thread and no-answer-cache, read when the process starts, the empty
++// file under /private/var/ngpu/debug turns its relief off, both are on otherwise.
++static const bool gNoPipeDedupe=access("/private/var/ngpu/debug/no-pipe-dedupe",F_OK)==0;
++static const bool gNoPipePrefetch=access("/private/var/ngpu/debug/no-pipe-prefetch",F_OK)==0;
++// The variant prefetch's body (defined with the pipeline-compile relief below pipelineArchives): one throwaway state of
++// the same descriptor on a QOS_BACKGROUND thread, released at once.
++static void renderPipelineVariantsPrefetch(MTLRenderPipelineDescriptor *d);
+ @interface NBRenderPipeline : NBObject
+ @property(nonatomic) NmbRenderPipeline *handle;
+ @property(nonatomic,copy) NSString *dumpInfo;   // NATIVE_METAL_DUMP_CB: its functions, formats and vertex layout
+ @property(nonatomic) uint32_t stateFormat;   // its colour 0 pixel format (the DF rows)
++@property(nonatomic,retain) MTLRenderPipelineDescriptor *prefetchDescriptor;   // the copy the variant prefetch needs, dropped once its work is queued
+ @end
+-@implementation NBRenderPipeline
++@implementation NBRenderPipeline {
++ std::atomic<bool> _prefetchQueued;   // alloc zeroes the ivar, so a fresh state has not queued
++}
+ - (BOOL)keepForCommand:(NmbCommandBuffer *)command {return nmb_command_buffer_keep(command,_handle,4);}
+ - (void)dealloc {DetailSpan timing(11,(uintptr_t)_handle);nmb_render_pipeline_release(_handle);}
+ // The threadgroup size a tile dispatch of this pipeline could use: the device's limit (no tile shaders are offered).
+@@ -1999,6 +2010,16 @@ - (NSUInteger)maxTotalThreadsPerThreadgroup {
+  uint64_t s[3]={};if(!nmb_device_max_threads_per_threadgroup(gDevice,s))return 0;
+  return s[0];
+ }
++// Queue the one-time variant prefetch of this state (its descriptor copy taken at creation). The atomic flag makes a
++// second bind a no-run, so a state is prefetched once however often it is bound.
++- (void)requestVariantPrefetch {
++ if(!gNoPipePrefetch && _prefetchDescriptor && !_prefetchQueued.exchange(true)) {
++  MTLRenderPipelineDescriptor *d=_prefetchDescriptor;_prefetchDescriptor=nil;
++  dispatch_async(dispatch_get_global_queue(QOS_CLASS_BACKGROUND,0),^{
++   @autoreleasepool {renderPipelineVariantsPrefetch(d);}
++  });
++ }
++}
+ @end
+ @interface NBSampler : NBObject
+ @property(nonatomic) NmbSampler *handle;
+@@ -2849,6 +2870,12 @@ - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
+  if(gDrawStats)[self noteState:kDSPipeline key:0 object:(__bridge const void *)state value:0];
+  [self.commandBuffer own:state];
+  ENCODE([self check:nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle]) what:"setRenderPipelineState"]);
++ // Pipeline-compile relief (draw-time): the runtime also makes a pipeline state's variants at a draw or dispatch ("those
++ // made at a draw or dispatch by a host step", nmb_device_pipeline_counts) -- on the encoder's thread, mid-frame. The
++ // first bind hands this state's prefetch to a QOS_BACKGROUND thread: once per state, never on the caller's thread, and
++ // the frame that bound the state waits for nothing of it (requestVariantPrefetch, and the prefetch's body below
++ // pipelineArchives for what a re-make can and cannot lift).
++ [(NBRenderPipeline *)state requestVariantPrefetch];
+ }
+ - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:1];}
+ - (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:2];}
+@@ -4648,6 +4675,62 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+  return true;
+ }
+ 
++// ---- pipeline-compile relief ----
++// Start-of-run jank's root: a render pipeline state is compiled synchronously on the caller's thread (the asynchronous
++// forms too -- they make the state before returning), iPadOS keeps no system-wide pipeline cache, and every process is
++// a full cold start: an app's first minutes pay the same compile again in each process that asks. Two reliefs (the
++// switches gNoPipeDedupe and gNoPipePrefetch sit with NBRenderPipeline above): a process-wide table returns the state a
++// compile already made for an equal descriptor, and a state's first bind queues one throwaway re-make of its descriptor
++// on a QOS_BACKGROUND thread, where nothing of the frame waits for it.
++// The dedupe table's key: FNV-1a (hashSource, the watched-source hash) folded over everything renderDescriptor copies
++// -- the runtime compiles only what a filled NBRenderDescriptor holds -- plus the caller's option bits and the number
++// of the descriptor's binaryArchives (a state made through an archive is keyed apart; which archive served a compile
++// changes no state's semantics, so the handles themselves are not keyed). In the key: both function handles and each
++// stage's linked functions, the eight colour attachments (format, write mask, blend enable, the four blend factors,
++// both operations), the depth and stencil formats, samples, topology, rasterization, the vertex descriptor's
++// attributes and layouts, the tessellation block. A function's handle stands for its object, so two specializations of
++// one name (different constant values) never share a key, and a caller that re-fetches its functions every frame still
++// hits. A refusal is never cached: the next call compiles again, as before.
++// Lifetime follows the held-imports table: `*new`, never destroyed (the prefetch's background thread may touch the
++// table while the process exits), and a state is never evicted -- Metal clients keep pipeline states for their
++// process's life, so the table cannot hold a state the app itself would have dropped.
++static auto &gRenderPipeCache=*new std::unordered_map<uint64_t,NBRenderPipeline *>;
++static auto &gRenderPipeCacheLock=*new std::mutex;
++static uint64_t renderPipeKey(const NmbRenderPipelineDescriptor &p,uint64_t options,size_t archives) {
++ uint64_t hash=hashSource((const uint8_t *)&p.vertex,sizeof p.vertex+sizeof p.fragment);
++ for(unsigned i=0;i<8;i++)hash=(hash^hashSource((const uint8_t *)&p.colors[i],sizeof p.colors[i]))*1099511628211ull;
++ hash=(hash^hashSource((const uint8_t *)&p.depth_format,sizeof p.depth_format+sizeof p.stencil_format+sizeof p.samples+sizeof p.topology+sizeof p.rasterization))*1099511628211ull;
++ hash=(hash^hashSource((const uint8_t *)&p.vertex_inputs,sizeof p.vertex_inputs))*1099511628211ull;
++ hash=(hash^hashSource((const uint8_t *)p.attributes,sizeof p.attributes))*1099511628211ull;
++ hash=(hash^hashSource((const uint8_t *)p.layouts,sizeof p.layouts))*1099511628211ull;
++ hash=(hash^hashSource((const uint8_t *)&p.tessellation,sizeof p.tessellation))*1099511628211ull;
++ hash=(hash^options)*1099511628211ull;
++ hash=(hash^(uint64_t)archives)*1099511628211ull;
++ return hash;
++}
++// The prefetch's body, on a QOS_BACKGROUND thread: the ABI has no call that names a lowering of a stage (plain,
++// partial threadgroups, emulated SIMD-groups -- the three seeds NativeMetalArchive.rs makes of every kernel) or a
++// draw-time raster class, so the probe takes the state's own creation path once more: the archive Registry's prepare
++// step seeds the render record and the stage translations into the cache store (a record another process published
++// since this process's compile lands here), and the state's main VkPipelines are made "where it is neither made nor
++// being made, so a second call makes nothing" (the runtime's finish_pipeline). What that re-make can lift off a frame
++// is small -- the driver's creates of this state already ran in its own creation call (NativeMetalPipelines.rs calls
++// finish_pipeline on the caller's thread) -- but it costs one warm pass, never blocks the frame, and a probe that is
++// refused is dropped silently: a prefetch failure must never turn into a refused pipeline. Descriptors with
++// binaryArchives never get here (the compile skips them): the probe's descriptor copy would retain the archive's blobs
++// for the state's life.
++static void renderPipelineVariantsPrefetch(MTLRenderPipelineDescriptor *d) {
++ if(!gDevice)return;
++ NSError *error=nil;
++ auto *p=new NBRenderDescriptor();
++ if(!renderDescriptor(d,p,&error)){delete p;return;}
++ std::vector<NmbBinaryArchive *> archives;
++ if(!pipelineArchives(d.binaryArchives,archives,&error)){delete p;return;}
++ const NmbPipelineOptions creation={(uint64_t)MTLPipelineOptionNone,archives.data(),archives.size()};
++ if(NmbRenderPipeline *probe=nmb_render_pipeline_new_with_options(gDevice,p,&creation))nmb_render_pipeline_release(probe);
++ delete p;
++}
++
+ // The target's own _MTLDevice method that writes stitching graphs as the DAG text Metal's compiler reads (the base class of the device).
+ @protocol NBOriginalStitching
+ - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
+@@ -5062,6 +5145,20 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
+  std::vector<NmbBinaryArchive *> archives;
+  if(!pipelineArchives(d.binaryArchives,archives,error)){delete p;return nil;}
+  const NmbPipelineOptions creation={(uint64_t)options,archives.data(),archives.size()};
++ // The dedupe lookup (pipeline-compile relief above pipelineArchives): a caller that asks for reflection takes the
++ // compile path (the reflection is made of the descriptor at the compile, not of the state), every other caller of an
++ // already-compiled descriptor gets the table's state back. Nothing was compiled on a hit: no gPipelines, no journal
++ // line, no cost row, and *error is cleared the way a made state's call does.
++ const bool cachePipe=!gNoPipeDedupe && !(reflection && wantsReflection(options));
++ uint64_t pipeKey=0;
++ if(cachePipe) {
++  pipeKey=renderPipeKey(*p,options,archives.size());
++  NBRenderPipeline *cached=nullptr;
++  {std::lock_guard<std::mutex> lock(gRenderPipeCacheLock);
++   auto found=gRenderPipeCache.find(pipeKey);
++   if(found!=gRenderPipeCache.end())cached=found->second;}
++  if(cached){delete p;if(error)*error=nil;return (id<MTLRenderPipelineState>)cached;}
++ }
+  const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
+  uint64_t cacheBefore[32]={};const bool haveCacheBefore=!gJournalPath.empty() && diagOn() && nmb_device_runtime_metrics(gDevice,cacheBefore);
+  NmbRenderPipeline *handle=nmb_render_pipeline_new_with_options(gDevice,p,&creation);gTimePipeline.add(pipelineBegan);
+@@ -5107,6 +5204,12 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
+  }
+  NBRenderPipeline *state=[NBRenderPipeline new];state.handle=handle;state.stateFormat=(uint32_t)d.colorAttachments[0].pixelFormat;gPipelines++;if(error)*error=nil;
+  if(dumpRange().first)state.dumpInfo=renderDumpInfo(d);
++ // The prefetch's descriptor copy is taken here, at the compile, where the descriptor is at hand: a copy (a caller may
++ // mutate its descriptor after this call returns) and only without binaryArchives, whose blobs a retained copy would
++ // keep for the state's life. A state that is never bound keeps its copy -- one small descriptor per state, and the
++ // functions in it are the process's own kept objects.
++ if(!gNoPipePrefetch && !d.binaryArchives.count)state.prefetchDescriptor=[d copy];
++ if(cachePipe){std::lock_guard<std::mutex> lock(gRenderPipeCacheLock);gRenderPipeCache[pipeKey]=state;}
+  return (id<MTLRenderPipelineState>)state;
+ }
+ // The asynchronous forms make the pipeline on the caller's thread and call the handler before returning, as the library's
