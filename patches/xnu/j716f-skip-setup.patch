@@ -198,7 +198,7 @@
 +	}
 +out:
 +	if (uio) {
-+		uio_destroy(uio);
++		uio_free(uio);
 +	}
 +	if (vp) {
 +		int close_error = vnode_close(vp, FREAD, ctx);
