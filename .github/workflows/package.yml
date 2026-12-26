@@ -92,10 +92,12 @@ jobs:
         run: |
           # fb-flip-retire=1: a direct-scanned frame's swap retires at the flip, not at the panel's latch, so the compositor
           # renders the next frame during the wait for the panel instead of after it (17 ms a frame became one vblank too
-          # many at 60 Hz). Off without the argument. Each anchor must match the pinned revision exactly, so the step fails
-          # loudly on a core update instead of silently dropping the feature.
+          # many at 60 Hz); =2 retires as soon as the frame is taken, so the next frame is prepared while the GPU renders.
+          # Off without the argument. Every fence wait is also split into time before the GPU took the frame and the GPU's
+          # own time ([fb] gpu timing). Each anchor must match the pinned revision exactly, so the step fails loudly on a
+          # core update instead of silently dropping the feature.
           python3 device/scripts/patch-gopframebuffer-flip-retire.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
-          grep -n "flip-retire\|fb-flip-retire\|flipRetired" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-150
+          grep -n "flip-retire\|fb-flip-retire\|flipRetired\|gpu timing" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-150
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
