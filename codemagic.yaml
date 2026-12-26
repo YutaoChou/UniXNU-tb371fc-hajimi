@@ -214,5 +214,18 @@ workflows:
           find "$WS/UniXNU/out/j716f" -type f \( -name boot.img -o -name payload.img -o -name kernel.macho -o -name package.manifest.json \) -exec cp -v {} "$DEVICE/xpad-artifacts/" \;
           cp -v "$WS/tb371fc-data-seed-artifact/data-21H461.dbr" "$WS/tb371fc-data-seed-artifact/data-21H461.json" "$DEVICE/xpad-artifacts/"
           ls -la "$DEVICE/xpad-artifacts"
+      - name: Collect build logs (runs even after a failure)
+        always: true
+        script: |
+          set -u
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          mkdir -p "$DEVICE/xpad-artifacts/logs"
+          find "$WS/UniXNU/out" -type f \( -name '*.log' -o -name '*.txt' \) -size -3M 2>/dev/null | head -300 | while read -r f; do
+            rel=${f#"$WS/"}
+            mkdir -p "$DEVICE/xpad-artifacts/logs/$(dirname "$rel")" && cp "$f" "$DEVICE/xpad-artifacts/logs/$rel" 2>/dev/null || true
+          done
+          echo "collected $(find "$DEVICE/xpad-artifacts/logs" -type f | wc -l | tr -d ' ') log files"
     artifacts:
       - xpad-artifacts/*
+      - xpad-artifacts/logs/**
