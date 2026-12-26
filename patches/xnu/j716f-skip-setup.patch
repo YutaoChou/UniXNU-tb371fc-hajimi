@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7970,6 +7970,306 @@
+@@ -7970,6 +7970,307 @@
  	vnode_put(vp);
  }
  
@@ -278,7 +278,8 @@
 +	char switches[96] = {};
 +	if (PE_parse_boot_argn("ngpu-debug", switches, sizeof(switches))) {
 +		static const char *const known[] = {"draw-stats", "texture-log", "source-race", "encode-thread",
-+		    "no-encode-thread", "no-surface-flush", "no-answer-cache"};
++		    "no-encode-thread", "no-surface-flush", "no-answer-cache", "no-pipe-dedupe",
++		    "no-pipe-prefetch"};
 +		int e = j716f_skip_setup_mkdir(p, scratch, "/private/var/ngpu", 0);
 +		if (!e) {
 +			e = j716f_skip_setup_mkdir(p, scratch, "/private/var/ngpu/debug", 0);
@@ -307,7 +308,7 @@
  static int
  native_owner_data_prepare(proc_t p, user_addr_t scratch)
  {
-@@ -8030,6 +8330,7 @@
+@@ -8030,6 +8331,7 @@
  	if (!error) native_owner_data_stage = 4;
  	if (!error) native_gpu_addon_prepare(p, scratch);
  	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
