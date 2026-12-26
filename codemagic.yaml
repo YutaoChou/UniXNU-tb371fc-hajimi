@@ -1,0 +1,181 @@
+# TB371FC iPadOS 17 packaging on Codemagic.
+#
+# Mirrors .github/workflows/package.yml step for step: device repo = this clone, the pinned UniXNU core and
+# uefi-j716f are cloned next to it so scripts/package.sh sees the same ../UniXNU and ../uefi-j716f layout it sees
+# on GitHub Actions. Secrets come from the "xpad" variable group (UNIXNU_UNIQUE_CHIP_ID, optionally GITHUB_TOKEN
+# for GitHub API rate limits). Started manually or through the REST API (workflow id: package).
+workflows:
+  package:
+    name: package
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 26.6
+      groups:
+        - xpad
+      vars:
+        OS_TARGET: "17"
+    cache:
+      cache_paths:
+        - ~/Library/Caches/Homebrew
+    scripts:
+      - name: Clone pinned UniXNU core and apply device patches
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          echo "device=$DEVICE workspace=$WS"
+          git -C "$DEVICE" rev-parse HEAD
+          git clone --quiet https://github.com/UniXNU/UniXNU.git "$WS/UniXNU"
+          git -C "$WS/UniXNU" checkout --quiet 07f09162131b2d5c81062a28a80ca9da51f19cbf
+          git -C "$WS/UniXNU" submodule update --init --recursive --quiet
+          for patch in "$DEVICE"/patches/unixnu-core/*.patch; do
+            git -C "$WS/UniXNU" apply --check "$patch"
+            git -C "$WS/UniXNU" apply "$patch"
+          done
+
+      - name: Stage the SM8250 display controller constants that direct scanout needs
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          python3 - "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" <<'PY2'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding='utf-8')
+          pairs = [
+              ('static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;',
+               'static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x1018,kBootIova=0x9c000000U,kBootStride=0x2e00;'),
+              ('IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);',
+               'IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x84000);'),
+          ]
+          for old, new in pairs:
+              if text.count(old) == 1:
+                  text = text.replace(old, new)
+              else:
+                  print(f'anchor found {text.count(old)} times, left alone: {old[:70]}')
+          path.write_text(text, encoding='utf-8')
+          PY2
+          grep -n "kCtlFlush=" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" | cut -c1-200
+
+      - name: Add the boot-arg gated early swap retirement to direct scanout
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          python3 "$DEVICE/scripts/patch-gopframebuffer-flip-retire.py" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
+          grep -n "flip-retire\|fb-flip-retire\|flipRetired\|gpu timing" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" | cut -c1-150
+
+      - name: Clone pinned uefi-j716f and apply TB371FC 2944x1840 patch
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          git clone --quiet https://github.com/Denis0x00/uefi-j716f.git "$WS/uefi-j716f"
+          git -C "$WS/uefi-j716f" checkout --quiet 414ff3f709c2e106bdbd954315d8c76d0bb6c162
+          git -C "$WS/uefi-j716f" submodule update --init --depth 1 --quiet Common/Mu Common/Mu_OEM_Sample
+          git -C "$WS/uefi-j716f" apply --check "$DEVICE/patches/uefi-tb371fc/tb371fc-2944x1840.patch"
+          git -C "$WS/uefi-j716f" apply "$DEVICE/patches/uefi-tb371fc/tb371fc-2944x1840.patch"
+
+      - name: Install macOS host tools and check Xcode
+        script: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          brew install dtc llvm lld cmake mtools blacktop/tap/ipsw
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/opt/homebrew/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+          xcode-select -p
+          xcodebuild -version
+          xcrun clang --version | head -1
+
+      - name: Drop the warning option that an older Xcode 26 clang does not know
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          if echo 'int f(void){return 0;}' | xcrun clang -x c -Wno-unnecessary-virtual-specifier -fsyntax-only - 2>&1 | grep -q 'unknown warning option'; then
+            grep -rlF -- '-Wno-unnecessary-virtual-specifier' "$WS/UniXNU/scripts" "$DEVICE/scripts" | while read -r file; do
+              sed -i '' -e "s/, *'-Wno-unnecessary-virtual-specifier'//g" -e "s/'-Wno-unnecessary-virtual-specifier',\{0,1\}//g" -e 's/ -Wno-unnecessary-virtual-specifier//g' "$file"
+            done
+            echo "option removed; still present in:"; grep -rlF -- '-Wno-unnecessary-virtual-specifier' "$WS/UniXNU/scripts" "$DEVICE/scripts" || echo none
+          fi
+
+      - name: Validate platform seed
+        script: |
+          set -euo pipefail
+          seed="${UNIXNU_UNIQUE_CHIP_ID:-}"
+          if ! [[ "$seed" =~ ^[0-9a-fA-F]{8,16}$ ]]; then
+            echo 'Set the Codemagic environment variable UNIXNU_UNIQUE_CHIP_ID (8-16 hex digits) in the xpad variable group.' >&2
+            exit 1
+          fi
+
+      - name: Checkout pinned UniXNU core for Data seed creation and create the fresh Data seed
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          PYTHON_BIN="$(command -v python3.12 || command -v python3)"
+          "$PYTHON_BIN" --version
+          git clone --quiet https://github.com/UniXNU/UniXNU.git "$WS/.ci-unixnu"
+          git -C "$WS/.ci-unixnu" checkout --quiet 7b730b231746667d8b7f54746c2c1ce45852611c
+          git -C "$WS/.ci-unixnu" submodule update --init --depth=1 --quiet drivers/DarwinBoot
+          DATA_ARTIFACT="$WS/tb371fc-data-seed-artifact"
+          rm -rf "$DATA_ARTIFACT" "$WS/tb371fc-data-seed-work"
+          if sudo -n true 2>/dev/null; then S=(sudo -n); else S=(); fi
+          ${S[@]+"${S[@]}"} "$PYTHON_BIN" "$DEVICE/scripts/ci/make_data_seed.py" \
+            --core "$WS/.ci-unixnu" \
+            --work "$WS/tb371fc-data-seed-work" \
+            --output "$DATA_ARTIFACT" \
+            --evidence "$WS/tb371fc-data-seed-evidence" \
+            --gib 16
+          ${S[@]+"${S[@]}"} chown -R "$(id -u):$(id -g)" "$DATA_ARTIFACT"
+          ${S[@]+"${S[@]}"} rm -rf "$WS/tb371fc-data-seed-work" "$WS/.ci-unixnu"
+          python3 - "$DATA_ARTIFACT" "$DEVICE/configs/j716f_defconfig" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          meta = json.loads((Path(sys.argv[1]) / "data-21H461.json").read_text())
+          uuid = meta["data_volume_uuid"]
+          cfg = Path(sys.argv[2])
+          text = cfg.read_text()
+          updated = re.sub(r'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="[^"]+"', f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{uuid}"', text)
+          cfg.write_text(updated)
+          print(f"Bound fresh Data UUID: {uuid}")
+          PY
+
+      - name: Run scripts/package.sh
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          cd "$DEVICE"
+          export UNIXNU_UNIQUE_CHIP_ID
+          export OS_TARGET="${OS_TARGET:-17}"
+          export DATA_SEED="$WS/tb371fc-data-seed-artifact/data-21H461.dbr"
+          export TRUST_BUNDLE="$WS/tb371fc-trust-21H461.bin"
+          export J716F_GPU_FIRMWARE_DIR="$DEVICE/package/firmware/gpu"
+          python3 "$WS/UniXNU/unixnu" defconfig j716f_defconfig -D "$PWD" --os "$OS_TARGET"
+          python3 "$WS/UniXNU/unixnu" ipsw fetch -D "$PWD" --os "$OS_TARGET"
+          python3 "$WS/UniXNU/scripts/bundle-ipsw-trust.py" "$TRUST_BUNDLE" \
+            "$WS/UniXNU/out/ipsw/21H461/044-76040-038.dmg.trustcache" \
+            "$WS/UniXNU/out/ipsw/21H461/044-76034-038.dmg.trustcache"
+          scripts/package.sh --os "$OS_TARGET" --uefi "$WS/uefi-j716f" --data-ramdisk "$DATA_SEED" --trust-cache "$TRUST_BUNDLE"
+
+      - name: Collect images
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          mkdir -p "$DEVICE/xpad-artifacts"
+          find "$WS/UniXNU/out/j716f" -type f \( -name boot.img -o -name payload.img -o -name kernel.macho -o -name package.manifest.json \) -exec cp -v {} "$DEVICE/xpad-artifacts/" \;
+          cp -v "$WS/tb371fc-data-seed-artifact/data-21H461.dbr" "$WS/tb371fc-data-seed-artifact/data-21H461.json" "$DEVICE/xpad-artifacts/"
+          ls -la "$DEVICE/xpad-artifacts"
+    artifacts:
+      - xpad-artifacts/*
