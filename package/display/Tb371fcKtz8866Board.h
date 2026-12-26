@@ -102,6 +102,11 @@ extern "C" {
 /* A transfer that has not finished this long after it began is cancelled, then aborted. */
 #define TB371FC_KTZ_XFER_TIMEOUT_US  20000u
 
+/* SE_GENI_STATUS (0x40, mainline include/linux/soc/qcom/geni-se.h) and the command-active bits the bring-up clears when a boot
+ * loader left a command running (the same mask J716fBattery se3StopActive uses, J716fBatteryBoard.h:152). */
+#define TB371FC_KTZ_SE_GENI_STATUS   0x040u
+#define TB371FC_KTZ_SE_CMD_ACTIVE    0x1001u
+
 typedef struct {
     uint64_t se_base;
     uint32_t tile;        /* TLMM tile of the two I2C pins */
@@ -120,7 +125,9 @@ static const Tb371fcKtzBus kTb371fcKtzBus[KtzChipCount] = {
     {TB371FC_KTZ_SE_B_BASE, TB371FC_KTZ_TLMM_SOUTH, TB371FC_KTZ_S3_RCG_CMD, TB371FC_KTZ_S3_CBCR, TB371FC_KTZ_ADDR_B, {60u, 61u}, 1u},
 };
 
-/* The wrapper branches whose halt_reg is waited on for each bus: wrapper 0's four, then SE5's own; wrapper 1's four, then SE11's. */
+/* The wrapper branches whose halt_reg is waited on after the vote, for each bus: wrapper 0's four, then SE5's own; wrapper 1's
+ * four, then SE11's. Index 4 (the SE's own branch) is only checked after startRcg started the root: its CLK_OFF follows the
+ * root as much as the vote, so an earlier wait could never pass when the boot loader left the root off. */
 static const uint32_t kTb371fcKtzCbcr[KtzChipCount][5] = {
     {TB371FC_KTZ_WRAP0_M_AHB_CBCR, TB371FC_KTZ_WRAP0_S_AHB_CBCR, TB371FC_KTZ_WRAP0_CORE_CBCR, TB371FC_KTZ_WRAP0_CORE2X_CBCR,
      TB371FC_KTZ_S5_CBCR},

@@ -44,8 +44,16 @@ static void start_step(Tb371fcKtz8866 *k, KtzChip *ch, uint32_t now_us)
         rc = geni_i2c_start_read(&ch->bus, (uint8_t)(KTZ_REG_FIRST + ch->step));
     } else {
         const uint16_t brightness = ktz_brightness(k->level);
-        /* BL_EN stays as it is when bit 6 is already set: read-modify-write only when the read showed it clear. */
-        if (ch->step == KtzStepWriteBlEn && (ch->bl_en & KTZ_BL_EN_BIT)) ch->step = KtzStepWriteLsb;
+        /* BL_EN stays as it is when bit 6 is already set: read-modify-write only when the read showed it clear. When the read
+         * showed all six current-sink enables clear the chip is unpowered or never brought up (e.g. the tb371-backlight GPIO
+         * stage holds the shared HWEN low at its level 0), so bit 6 is not lit into it alone and the chip fails the job. */
+        if (ch->step == KtzStepWriteBlEn) {
+            if (ch->bl_en & KTZ_BL_EN_BIT) ch->step = KtzStepWriteLsb;
+            else if (!(ch->bl_en & KTZ_BL_EN_SINKS_MASK)) {
+                fail(k, ch, KTZ_ERR_BL_SINKS_OFF, 0);
+                return;
+            }
+        }
         switch (ch->step) {
         case KtzStepReadBlEn:
             rc = geni_i2c_start_read(&ch->bus, KTZ_REG_BL_EN);
@@ -74,8 +82,11 @@ static void start_step(Tb371fcKtz8866 *k, KtzChip *ch, uint32_t now_us)
 
 static int start_job(Tb371fcKtz8866 *k, unsigned job, unsigned level)
 {
-    if (k->job != KtzJobNone) return -1;
-    k->job = (uint8_t)job;
+    /* The job slot is claimed atomically: two concurrent starts (bl.level on the USB debug thread while the boot probe runs)
+     * can both pass a check-then-set, and the loser would then reset the winner's per-chip progress below. The loser of this
+     * compare-exchange returns -1 without touching anything. */
+    uint8_t expected = KtzJobNone;
+    if (!__atomic_compare_exchange_n(&k->job, &expected, (uint8_t)job, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return -1;
     k->level = (uint16_t)level;
     k->job_failed = 0;
     for (unsigned c = 0; c < KtzChipCount; ++c) {
@@ -135,9 +146,16 @@ int tb371fc_ktz_pump(Tb371fcKtz8866 *k, uint32_t now_us)
         if (ch->ended) continue;
         if (geni_i2c_busy(&ch->bus)) {
             int state = geni_i2c_poll(&ch->bus);
-            /* Past the deadline: cancel, then abort, as the engine documents; the polls after that deliver the acknowledgements. */
-            if (state == GeniPending && (uint32_t)(now_us - ch->step_started_us) >= k->timeout_us)
+            /* Past the deadline: cancel, then abort, as the engine documents; the polls after that deliver the acknowledgements.
+             * A cancel in flight restarts the deadline at itself: its acknowledgement can be slower than one poll period, so it
+             * gets a full timeout_us before the ABORT escalation. */
+            const uint32_t deadline = (ch->bus.phase == GeniCancelling || ch->bus.phase == GeniAborting)
+                                          ? ch->cancel_started_us
+                                          : ch->step_started_us;
+            if (state == GeniPending && (uint32_t)(now_us - deadline) >= k->timeout_us) {
                 state = geni_i2c_timeout(&ch->bus);
+                if (ch->bus.phase == GeniCancelling) ch->cancel_started_us = now_us;
+            }
             if (state == GeniPending) {
                 running = 1;
                 continue;

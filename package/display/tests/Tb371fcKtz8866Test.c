@@ -30,6 +30,9 @@ typedef struct {
     int nack_at;                   /* step (0-based) that answers with a NACK; -1 for none */
     int hang_from;                 /* first step the engine never finishes; -1 for none */
     int cancel_ack, abort_ack;     /* whether CANCEL and ABORT are acknowledged */
+    unsigned cancel_ack_polls;     /* polls whose status read stays clean after a CANCEL before its ack shows up (0 = the next poll acks) */
+    int cancel_armed;              /* a CANCEL is waiting for its delayed acknowledgement */
+    unsigned cancel_reads;         /* status reads since that CANCEL */
     /* what the driver did */
     unsigned reads, writes, steps, cmd0s;
     uint32_t cmd0[WIRE_MAX];
@@ -47,7 +50,13 @@ static uint32_t fakeRead(void *ctx, uint32_t reg)
     case GENI_FW_REVISION:    return e->fw_rev;
     case GENI_CLK_CFG:        return e->clk_cfg;
     case GENI_SCL_COUNTERS:   return e->scl_counters;
-    case GENI_M_IRQ_STATUS:   return e->irq_status;
+    case GENI_M_IRQ_STATUS:
+        /* A delayed CANCEL acknowledgement only shows up in the status after cancel_ack_polls clean reads. */
+        if (e->cancel_armed && ++e->cancel_reads > e->cancel_ack_polls) {
+            e->irq_status |= GENI_M_CMD_CANCEL;
+            e->cancel_armed = 0;
+        }
+        return e->irq_status;
     case GENI_RX_FIFO_STATUS: return e->rx_count;
     case GENI_RX_FIFO:        return e->rx_word;
     default:                  return 0u;
@@ -114,7 +123,10 @@ static void fakeWrite(void *ctx, uint32_t reg, uint32_t val)
     }
     case GENI_M_CMD_CTRL:
         e->ctrl_seen |= val;
-        if ((val & GENI_CMD_CTRL_CANCEL) && e->cancel_ack) e->irq_status |= GENI_M_CMD_CANCEL;
+        if ((val & GENI_CMD_CTRL_CANCEL) && e->cancel_ack) {
+            e->cancel_armed = 1;
+            e->cancel_reads = 0u;
+        }
         if ((val & GENI_CMD_CTRL_ABORT) && e->abort_ack) e->irq_status |= GENI_M_CMD_ABORT;
         break;
     case GENI_M_IRQ_CLEAR:
@@ -126,7 +138,7 @@ static void fakeWrite(void *ctx, uint32_t reg, uint32_t val)
 }
 
 static FakeEngine gEngine[KtzChipCount];
-static uint32_t gNow; /* the owner's clock, microseconds; the pump is called once per millisecond as the probe does */
+static uint32_t gNow; /* the owner's clock, microseconds; the probe pumps every 250 us, these tests step it 1 ms per pump */
 
 static void resetEngine(FakeEngine *e, int proto)
 {
@@ -453,9 +465,10 @@ static void checkTimeout(int cancelAck, int abortAck)
     assert(b->ended && b->read_ok && b->error == GeniOk);
     assert(gKtz.last_error == GeniErrTimeout && gKtz.errors == 1u);
     assert(gEngine[KtzChipA].nw == 2u * 2u + 1u); /* two reads, the silent index, and nothing after it */
-    /* Nothing was declared before the deadline, and not much later either: cancel, then at most one abort. */
+    /* Nothing was declared before the deadline, and not much later either: the step deadline, then - when the cancel is not
+     * acknowledged - one full timeout_us of cancel grace before the ABORT escalation, then the acknowledgements. */
     assert(elapsedUs >= TB371FC_KTZ_XFER_TIMEOUT_US);
-    assert(elapsedUs < TB371FC_KTZ_XFER_TIMEOUT_US + 10000u);
+    assert(elapsedUs < (cancelAck ? 1u : 2u) * TB371FC_KTZ_XFER_TIMEOUT_US + 10000u);
     assert(rounds > 0u);
     assert(gEngine[KtzChipA].ctrl_seen & GENI_CMD_CTRL_CANCEL);
     if (cancelAck) {
@@ -476,6 +489,93 @@ static void test_timeout_converges(void)
     checkTimeout(1, 1);
     checkTimeout(0, 1);
     checkTimeout(0, 0); /* an abort nobody acknowledges still ends the transfer */
+}
+
+/* A cancel whose acknowledgement is slower than one poll period gets a full timeout_us of grace: the ack arriving on the second
+ * poll after the cancel is taken and no ABORT escalation is written. */
+static void test_cancel_grace_before_abort(void)
+{
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    gEngine[KtzChipA].hang_from = 2;
+    gEngine[KtzChipA].cancel_ack = 1;
+    gEngine[KtzChipA].cancel_ack_polls = 1u; /* the first poll after the CANCEL stays clean, the second one acks */
+    assert(tb371fc_ktz_read_regs(&gKtz) == 0);
+    runJob();
+    assert(!tb371fc_ktz_busy(&gKtz) && gKtz.job == KtzJobNone);
+    const KtzChip *a = &gKtz.chip[KtzChipA];
+    assert(a->ended && !a->read_ok && a->error == GeniErrTimeout);
+    assert(gEngine[KtzChipA].ctrl_seen & GENI_CMD_CTRL_CANCEL);
+    assert(!(gEngine[KtzChipA].ctrl_seen & GENI_CMD_CTRL_ABORT)); /* the late ack was in time: no escalation */
+    assert(gKtz.last_error == GeniErrTimeout);
+    assert(gKtz.chip[KtzChipB].read_ok && gEngine[KtzChipB].nw == 2u * KTZ_REG_COUNT);
+}
+
+/* A start while a job runs fails atomically: -1, and neither the running job's fields nor either engine's step or wire history
+ * change - the loser of the claim must not reset the winner's progress. */
+static void test_job_start_rejected_leaves_state(void)
+{
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    gEngine[KtzChipA].model[KTZ_REG_BL_EN] = 0xffu;
+    gEngine[KtzChipB].model[KTZ_REG_BL_EN] = 0xffu;
+    assert(tb371fc_ktz_set_level(&gKtz, 100u) == 0);
+    /* Pump until both engines are past their first step, so a reset would be visible. */
+    for (unsigned i = 0u; i < 10u && gKtz.chip[KtzChipA].step == 0u && gKtz.chip[KtzChipB].step == 0u; ++i) {
+        assert(tb371fc_ktz_pump(&gKtz, gNow) == 1);
+        gNow += 1000u;
+    }
+    const unsigned nwA = gEngine[KtzChipA].nw, nwB = gEngine[KtzChipB].nw;
+    const uint8_t stepA = gKtz.chip[KtzChipA].step, stepB = gKtz.chip[KtzChipB].step;
+    assert(stepA > 0u || stepB > 0u);
+
+    assert(tb371fc_ktz_read_regs(&gKtz) == -1);
+    assert(tb371fc_ktz_set_level(&gKtz, 7u) == -1);
+    assert(gKtz.job == KtzJobSetLevel && gKtz.level == 100u); /* not clobbered with the rejected job or level */
+    assert(!gKtz.job_failed);
+    assert(gKtz.chip[KtzChipA].step == stepA && gKtz.chip[KtzChipB].step == stepB);
+    assert(gEngine[KtzChipA].nw == nwA && gEngine[KtzChipB].nw == nwB);
+
+    runJob();
+    assert(!tb371fc_ktz_busy(&gKtz) && gKtz.job == KtzJobNone);
+    assert(gKtz.chip[KtzChipA].write_ok && gKtz.chip[KtzChipB].write_ok && !gKtz.job_failed);
+    assert(gKtz.last_error == GeniOk);
+}
+
+/* BL_EN read-back boundaries: all six current-sink enables clear (0x00) means the chip is unpowered or never brought up (the
+ * tb371-backlight GPIO stage holds the shared HWEN low at its level 0) - nothing more goes out and the chip fails the job with
+ * KTZ_ERR_BL_SINKS_OFF; one sink set turns bit 6 on; bit 6 already set is left alone and the brightness still written. */
+static void test_bl_en_readback_boundaries(void)
+{
+    assert(initPair(GENI_PROTO_I2C, GENI_PROTO_I2C) == 3u);
+    gEngine[KtzChipA].model[KTZ_REG_BL_EN] = 0x00u;
+    gEngine[KtzChipB].model[KTZ_REG_BL_EN] = 0x01u;
+    const uint8_t lsbA = gEngine[KtzChipA].model[KTZ_REG_BRT_LSB], msbA = gEngine[KtzChipA].model[KTZ_REG_BRT_MSB];
+    assert(tb371fc_ktz_set_level(&gKtz, 100u) == 0);
+    runJob();
+    assert(!tb371fc_ktz_busy(&gKtz));
+    const KtzChip *a = &gKtz.chip[KtzChipA], *b = &gKtz.chip[KtzChipB];
+    const FakeEngine *ea = &gEngine[KtzChipA], *eb = &gEngine[KtzChipB];
+    /* Chip A: the BL_EN read answered 0x00 and nothing else went out. */
+    assert(a->ended && !a->write_ok && a->error == KTZ_ERR_BL_SINKS_OFF);
+    assert(ea->nw == 2u); /* the register index, the chip's 0x00 answer, and nothing after it */
+    expectWire(ea, 0u, 0u, 0x11u, KTZ_REG_BL_EN, 0u, 1u);
+    expectWire(ea, 1u, 1u, 0x11u, 0x00u, 0u, 1u);
+    assert(ea->model[KTZ_REG_BL_EN] == 0x00u);
+    assert(ea->model[KTZ_REG_BRT_LSB] == lsbA && ea->model[KTZ_REG_BRT_MSB] == msbA);
+    /* Chip B read 0x01: its single sink stays and bit 6 goes on top, then the pair. */
+    assert(b->ended && b->write_ok && b->error == GeniOk);
+    assert(eb->model[KTZ_REG_BL_EN] == 0x41u);
+    assert(gKtz.job_failed && gKtz.last_error == KTZ_ERR_BL_SINKS_OFF);
+
+    /* Bit 6 already set (whatever the sinks do): read, left alone, brightness pair still written. */
+    newJob();
+    gEngine[KtzChipA].model[KTZ_REG_BL_EN] = 0x40u;
+    assert(tb371fc_ktz_set_level(&gKtz, 8u) == 0);
+    runJob();
+    assert(!tb371fc_ktz_busy(&gKtz));
+    assert(gKtz.chip[KtzChipA].write_ok && gKtz.chip[KtzChipB].write_ok);
+    assert(ea->model[KTZ_REG_BL_EN] == 0x40u); /* never written when bit 6 was already set */
+    assert(ea->model[KTZ_REG_BRT_LSB] == 0u && ea->model[KTZ_REG_BRT_MSB] == 0x02u); /* 8 -> brightness 16 */
+    assert(gKtz.last_error == GeniOk);
 }
 
 static void test_unusable_engine(void)
@@ -528,6 +628,9 @@ int main(void)
     test_read_regs_sequence_and_parsing();
     test_bus_error_converges();
     test_timeout_converges();
+    test_cancel_grace_before_abort();
+    test_job_start_rejected_leaves_state();
+    test_bl_en_readback_boundaries();
     test_unusable_engine();
     test_nothing_runs_before_a_job();
     puts("TB371FC_KTZ8866_TEST_PASS");

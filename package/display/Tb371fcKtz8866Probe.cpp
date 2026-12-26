@@ -9,15 +9,24 @@
 // of the four I2C pins, then the SE 100 kHz timing and geni_i2c_prepare.
 //
 // Stage one writes ONLY the brightness pair 0x04/0x05 and, when the read shows
-// it clear, bit 6 of BL_EN (0x08); every other register is read-only, the shared
-// enable GPIOs hwen=54/enp=77/enn=78 are left exactly as the boot loader drove
-// them, and no chip-init writes happen. The whole driver is dormant unless a
-// boot-arg or a debug-port command asks for it:
+// it clear, bit 6 of BL_EN (0x08); a BL_EN read-back with all six current-sink
+// enables clear (bits 5:0 == 0, e.g. the chip unpowered) is refused with
+// KTZ_ERR_BL_SINKS_OFF instead of lighting bit 6 into it. Every other register
+// is read-only, the shared enable GPIOs hwen=54/enp=77/enn=78 are left exactly
+// as the boot loader drove them, and no chip-init writes happen. The whole
+// driver is dormant unless a boot-arg or a debug-port command asks for it:
 //   tb371-bl-level=N   N 0..1023: bring the buses up and set that brightness at once
 //   tb371-bl=1         bring the buses up and read registers 0x01..0x15 only
 // Without either boot-arg nothing is mapped, no clock is voted and no I2C byte
 // moves; the debug port's bl.regs / bl.level commands (J716fUsbDebugCdc.cpp)
 // reach the same one-shot bring-up on explicit request.
+//
+// MUTUALLY EXCLUSIVE with tb371-backlight=1 stage one (Tb371fcBacklight.cpp):
+// that service drives the same shared gpio54/HWEN (plus enp=77/enn=78) and
+// pulls them LOW at CoreBrightness level 0, which removes the KTZ8866s' power
+// while these buses keep talking - exactly the state the BL_EN read-back guard
+// detects. Enable at most one of {tb371-bl-level, tb371-bl} and
+// {tb371-backlight} at a time.
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
@@ -25,6 +34,15 @@
 #include "GeniI2c.h"
 #include "Tb371fcKtz8866.h"
 #include "Tb371fcKtz8866Board.h"
+
+// Spinlock-serialized read-modify-write of the shared GCC vote register 0x52008
+// (defined in J716fLegacyDisplayProbe.cpp; the battery driver takes the same
+// weak reference). Weak so this probe also links without it: j716f-usb=1 runs
+// Bluetooth's setSerialClockGate bit 16 against this register concurrently, so
+// when the helper exists the vote must go through it, and only a missing
+// definition falls back to the bare read-modify-write.
+extern "C" uint32_t tb371_gcc_vote1_update(volatile uint32_t *gcc, uint32_t setBits, uint32_t clrBits)
+    __attribute__((weak_import));
 
 namespace {
 
@@ -75,13 +93,23 @@ bool mapWindow(Window &w, uint64_t base, uint64_t size) {
 }
 
 // ORs our ten branch votes into the wrappers' shared enable-vote register and
-// waits for each branch's halt bit to clear. Existing bits (PCIe0, battery SE3,
-// Bluetooth SE6 and every other driver's) are never cleared.
+// waits for each wrapper branch's halt bit to clear. The vote goes through the
+// serialized tb371_gcc_vote1_update when that object is linked in (Bluetooth
+// SE6 flips bit 16 of this same register under j716f-usb=1); the bare OR is the
+// fallback for builds without it. Existing bits (PCIe0, battery SE3, Bluetooth
+// SE6 and every other driver's) are never cleared. Each SE's own branch (index
+// 4 of the table) is NOT waited on here: its CLK_OFF follows its RCG root too,
+// which startRcg only starts next - waiting now would fail forever on a boot
+// loader that left the root off and kill the one-shot bring-up unretryably.
 bool clocksOn() {
     if (!gGcc.va) return false;
-    wr(gGcc.va, TB371FC_KTZ_GCC_VOTE, rd(gGcc.va, TB371FC_KTZ_GCC_VOTE) | TB371FC_KTZ_GCC_VOTE_ALL);
+    if (&tb371_gcc_vote1_update) {
+        (void)tb371_gcc_vote1_update(gGcc.va, TB371FC_KTZ_GCC_VOTE_ALL, 0u);
+    } else {
+        wr(gGcc.va, TB371FC_KTZ_GCC_VOTE, rd(gGcc.va, TB371FC_KTZ_GCC_VOTE) | TB371FC_KTZ_GCC_VOTE_ALL);
+    }
     for (unsigned bus = 0; bus < KtzChipCount; ++bus) {
-        for (unsigned i = 0; i < 5u; ++i) {
+        for (unsigned i = 0; i < 4u; ++i) {  // the wrapper branches; index 4 (the SE's own) is checked in startRcg
             const uint32_t halt = kTb371fcKtzCbcr[bus][i];
             if (rd(gGcc.va, halt) & TB371FC_KTZ_CBCR_HW_CTL) continue;  // hardware-gated s_ahb branch
             unsigned us = 0;
@@ -105,6 +133,7 @@ bool clocksOn() {
 bool startRcg(unsigned bus) {
     const Tb371fcKtzBus &b = kTb371fcKtzBus[bus];
     const uint32_t dfs = rd(gGcc.va, b.rcg_cmd + TB371FC_KTZ_RCG_DFS_CTRL_OFF);
+    const uint32_t perf0 = rd(gGcc.va, b.rcg_cmd + TB371FC_KTZ_RCG_PERF0_OFF);
     const uint32_t preCmd = rd(gGcc.va, b.rcg_cmd);
     if (preCmd == 0xffffffffu) return false;
     bool ok = false;
@@ -125,10 +154,47 @@ bool startRcg(unsigned bus) {
             IOSleep(1);
         }
         wr(gGcc.va, b.rcg_cmd, rd(gGcc.va, b.rcg_cmd) & ~TB371FC_KTZ_RCG_ROOT_EN);
+        // Only after UPDATE settled can the SE's own branch (voted in clocksOn)
+        // drop CLK_OFF; on the DFS path the check above already did this.
+        if (ok) {
+            unsigned us = 0;
+            while ((rd(gGcc.va, b.cbcr) & TB371FC_KTZ_CBCR_CLK_OFF) && us < 200u) {
+                IODelay(1);
+                ++us;
+            }
+            ok = us < 200u;
+        }
     }
-    IOLog("[TB371FC ktz] se%u rcg dfs=0x%x cmd=0x%08x ok=%d cbcr=0x%08x\n",
-          bus == KtzChipA ? 5u : 11u, dfs, rd(gGcc.va, b.rcg_cmd), ok ? 1 : 0, rd(gGcc.va, b.cbcr));
+    IOLog("[TB371FC ktz] se%u rcg dfs=0x%x perf0=0x%x cfg=0x%08x cmd=0x%08x ok=%d cbcr=0x%08x\n",
+          bus == KtzChipA ? 5u : 11u, dfs, perf0, rd(gGcc.va, b.rcg_cmd + TB371FC_KTZ_RCG_CFG_OFF),
+          rd(gGcc.va, b.rcg_cmd), ok ? 1 : 0, rd(gGcc.va, b.cbcr));
     return ok;
+}
+
+// Clears a command the boot loader left running on the engine before the take-
+// over reprograms it (J716fBattery se3StopActive): CANCEL, then ABORT when the
+// status does not clear, then the M_IRQ status wiped for geni_i2c_prepare.
+void stopActive(unsigned bus) {
+    volatile uint32_t *se = gSe[bus].va;
+    if (rd(se, TB371FC_KTZ_SE_GENI_STATUS) & TB371FC_KTZ_SE_CMD_ACTIVE) {
+        IOLog("[TB371FC ktz] se%u residue status=0x%08x, cancelling\n", bus == KtzChipA ? 5u : 11u,
+              rd(se, TB371FC_KTZ_SE_GENI_STATUS));
+        wr(se, GENI_M_CMD_CTRL, GENI_CMD_CTRL_CANCEL);
+        unsigned i = 0;
+        for (; i < 500u && (rd(se, TB371FC_KTZ_SE_GENI_STATUS) & TB371FC_KTZ_SE_CMD_ACTIVE); ++i) IODelay(4);
+        if (i >= 500u) {
+            IOLog("[TB371FC ktz] se%u cancel did not clear, aborting\n", bus == KtzChipA ? 5u : 11u);
+            wr(se, GENI_M_CMD_CTRL, GENI_CMD_CTRL_ABORT);
+            unsigned j = 0;
+            for (; j < 500u && (rd(se, TB371FC_KTZ_SE_GENI_STATUS) & TB371FC_KTZ_SE_CMD_ACTIVE); ++j) IODelay(4);
+            if (j >= 500u) {
+                IOLog("[TB371FC ktz] se%u abort did not clear status=0x%08x\n", bus == KtzChipA ? 5u : 11u,
+                      rd(se, TB371FC_KTZ_SE_GENI_STATUS));
+            }
+        }
+    }
+    wr(se, GENI_TX_WATERMARK, 0u);
+    wr(se, GENI_M_IRQ_CLEAR, 0xffffffffu);
 }
 
 // Muxes the engine's two I2C pins to their QUP function, 2 mA, no pull, every
@@ -204,6 +270,10 @@ unsigned bringUp() {
         return 0;
     }
     gStage = 4;
+
+    // The engines' roots run now: flush any command the boot loader left active
+    // before the timing programming and geni_i2c_prepare take the engines over.
+    for (unsigned bus = 0; bus < KtzChipCount; ++bus) stopActive(bus);
 
     for (unsigned bus = 0; bus < KtzChipCount; ++bus) {
         programTiming(bus);
