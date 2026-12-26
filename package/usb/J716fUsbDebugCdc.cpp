@@ -89,6 +89,9 @@ extern bool tb371fc_adsp_trigger_start(void) __attribute__((weak_import));
 extern void tb371fc_audio_snapshot(char *buf, size_t cap) __attribute__((weak_import));
 extern void tb371fc_audio_trigger_tone(unsigned ms) __attribute__((weak_import));
 extern void tb371fc_bt_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern void tb371fc_ktz8866_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern int tb371fc_ktz8866_regs(char *buf, size_t cap) __attribute__((weak_import));
+extern int tb371fc_ktz8866_set(unsigned level) __attribute__((weak_import));
 
 volatile uint32_t j716f_usb_stage = 0;
 volatile uint32_t j716f_usb_events = 0;
@@ -765,7 +768,7 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strEq(raw, "features")) {
         s.reply.writeStr("FEATURES: ping help status info uptime ps cat ls cpufreq battery gpu dpu bl wifi adsp audio smp display touch input usb bootargs log replay log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot reboot.probe poweroff\r\n");
     } else if (strEq(raw, "help")) {
-        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
+        s.reply.writeStr("Commands: ping status ps [text] cat <path> [offset] ls [dir] cpufreq battery gpu dpu bl [bl.regs | bl.level <0..1023>] wifi adsp audio [tone ms] smp display touch usb bootargs log log.on log.off screen.snapshot screen.start screen.stop screen.configure reboot [normal|bootloader|recovery|off] reboot.probe poweroff\r\n");
     } else if (strEq(raw, "info") || strEq(raw, "uptime") || strEq(raw, "status")) {
         const uint32_t cpus = &armcpu_smp_running ? armcpu_smp_running : 0u;
         const uint32_t edge = &armcpu_cpu_init_completed ? armcpu_cpu_init_completed : 0u;
@@ -1111,6 +1114,46 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(blbuf);
         } else {
             s.reply.writeStr("[usb] BACKLIGHT: unavailable\r\n");
+        }
+        /* KTZ8866 I2C backlight stage (opt-in: tb371-bl-level / tb371-bl / bl commands). */
+        if (&tb371fc_ktz8866_snapshot) {
+            static char kbuf[512];
+            kbuf[0] = '\0';
+            tb371fc_ktz8866_snapshot(kbuf, sizeof(kbuf));
+            s.reply.writeStr(kbuf);
+        }
+    } else if (strEq(raw, "bl.regs")) {
+        /* Raw KTZ8866 registers 0x01..0x15 of both chips; brings the buses up on demand. */
+        if (!&tb371fc_ktz8866_regs) {
+            s.reply.writeStr("[usb] BLREGS: unavailable\r\n");
+        } else {
+            static char rbuf[4096];
+            rbuf[0] = '\0';
+            const int rc = tb371fc_ktz8866_regs(rbuf, sizeof(rbuf));
+            s.reply.writeStr(rbuf);
+            snprintf(buf, sizeof(buf), "[usb] BLREGS: rc=%d (%s)\r\n", rc,
+                     rc == 0 ? "both chips read" : (rc == -3 ? "a chip failed" : "not taken"));
+            s.reply.writeStr(buf);
+        }
+    } else if (strStarts(raw, "bl.level")) {
+        /* Set the KTZ8866 brightness pair; N is the iOS 0..1023 scale. */
+        unsigned level = 0;
+        bool ok1 = false;
+        if (strStarts(raw, "bl.level ")) {
+            const char *p = raw + 9;
+            level = parseUint(p, &ok1);
+        }
+        if (!&tb371fc_ktz8866_set) {
+            s.reply.writeStr("[usb] BLLEVEL: unavailable\r\n");
+        } else if (!ok1) {
+            s.reply.writeStr("[usb] usage: bl.level <0..1023>\r\n");
+        } else if (level > 1023u) {
+            s.reply.writeStr("[usb] BLLEVEL: level out of range (0..1023)\r\n");
+        } else {
+            const int rc = tb371fc_ktz8866_set(level);
+            snprintf(buf, sizeof(buf), "[usb] BLLEVEL: level=%u rc=%d (%s)\r\n", level, rc,
+                     rc == 0 ? "applied" : "failed");
+            s.reply.writeStr(buf);
         }
     } else if (strEq(raw, "wifi") || strEq(raw, "wifi.status")) {
         if (&j716f_wifi_snapshot && &tb371_wifi_stats && tb371_wifi_stats[0] != 0u) {
