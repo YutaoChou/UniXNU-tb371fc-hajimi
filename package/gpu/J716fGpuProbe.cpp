@@ -1929,6 +1929,24 @@ extern "C" void j716f_gpu_snapshot(char *out, size_t cap) {
                           "[usb] GPU[LIVE2]: ib1=%08x%08x/%x ib2=%08x%08x/%x fsr=%08x far=%08x%08x syn=%08x\r\n",
                           ib1hi, ib1lo, ib1rem, ib2hi, ib2lo, ib2rem, fsr, farhi, farlo, fsynr0);
         }
+        if (n > 0 && static_cast<size_t>(n) + 1u < cap) {
+            // Half a second of RBBM_STATUS, one reading every 250 us: how much of the time the GPU, its command processor and
+            // its blocks were busy while this command ran (bits 23 gpu, 22 cp, 19 tpl1, 18 sp, 17 uche, 7 rb). Run it while
+            // something animates: long fence waits with a low GPU busy share are waiting, not rendering.
+            uint32_t samples = 0, gpu = 0, cp = 0, tpl = 0, sp = 0, uche = 0, rb = 0;
+            for (uint32_t i = 0; i < 2000u; ++i) {
+                uint32_t status = 0;
+                if (cpGpuRead(nullptr, 0x0210u, &status) != 0) break;
+                ++samples;
+                gpu += (status >> 23) & 1u; cp += (status >> 22) & 1u; tpl += (status >> 19) & 1u;
+                sp += (status >> 18) & 1u; uche += (status >> 17) & 1u; rb += (status >> 7) & 1u;
+                IODelay(250);
+            }
+            const auto pct = [samples](uint32_t count) { return samples ? count * 100u / samples : 0u; };
+            n += snprintf(out + n, cap - static_cast<size_t>(n),
+                          "[usb] GPU[BUSY]: samples=%u gpu=%u%% cp=%u%% tpl=%u%% sp=%u%% uche=%u%% rb=%u%%\r\n",
+                          samples, pct(gpu), pct(cp), pct(tpl), pct(sp), pct(uche), pct(rb));
+        }
     }
     if (gCoherenceRow[0] && n > 0 && static_cast<size_t>(n) < cap) {
         n += snprintf(out + n, cap - static_cast<size_t>(n),
