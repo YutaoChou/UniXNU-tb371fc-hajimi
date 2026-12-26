@@ -144,8 +144,12 @@ workflows:
           WS="$(dirname "$DEVICE")"
           PYTHON_BIN="$(command -v python3.12 || command -v python3)"
           "$PYTHON_BIN" --version
-          git clone --quiet https://github.com/UniXNU/UniXNU.git "$WS/.ci-unixnu"
-          git -C "$WS/.ci-unixnu" checkout --quiet 7b730b231746667d8b7f54746c2c1ce45852611c
+          # A plain clone came back as a partial clone on the Codemagic image and checking out the pinned seed core
+          # failed with "unable to read tree"; fetch exactly the pinned commit instead.
+          git init --quiet "$WS/.ci-unixnu"
+          git -C "$WS/.ci-unixnu" remote add origin https://github.com/UniXNU/UniXNU.git
+          git -C "$WS/.ci-unixnu" fetch --quiet --depth 1 origin 7b730b231746667d8b7f54746c2c1ce45852611c
+          git -C "$WS/.ci-unixnu" checkout --quiet FETCH_HEAD
           git -C "$WS/.ci-unixnu" submodule update --init --depth=1 --quiet drivers/DarwinBoot
           DATA_ARTIFACT="$WS/tb371fc-data-seed-artifact"
           rm -rf "$DATA_ARTIFACT" "$WS/tb371fc-data-seed-work"
