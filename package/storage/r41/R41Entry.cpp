@@ -1222,7 +1222,7 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
   if (!lite && !noWd) return 0;
 
   if (index == kCount) {
-    static char policy[4096];
+    static char policy[8192];
     static unsigned policyLen = 0;
     if (policyLen == 0) {
       static const char kHead[] =
@@ -1268,6 +1268,56 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
           "com.apple.nehelper",
           "com.apple.rapportd",
       };
+      /* lite=2, the tablet profile: no Apple account, no cellular, cameras or sensors either, so the
+       * analytics, iCloud/push/Find My, Siri, Health/News/Weather/Game and index-building daemons have nothing
+       * to serve. mobileassetd and softwareupdated are here because with Wi-Fi up they are the two that would
+       * download the most. Labels verified against the 21H461 launchd cache. Left on: appstored/itunesstored
+       * (App Store on demand), timed (NTP now that there is a network), logd, notifications, Spotlight app index,
+       * mobileactivationd (unknown whether SpringBoard blocks on it). */
+      static const char *const kTabletJobs[] = {
+          "com.apple.analyticsd",
+          "com.apple.osanalytics.osanalyticshelper",
+          "com.apple.audioanalyticsd",
+          "com.apple.wifianalyticsd",
+          "com.apple.geoanalyticsd",
+          "com.apple.ap.adprivacyd",
+          "com.apple.symptomsd",
+          "com.apple.symptomsd-diag",
+          "com.apple.symptomsd.helper",
+          "com.apple.diagnosticd",
+          "com.apple.logd_reporter",
+          "com.apple.contextstored",
+          "com.apple.mobileassetd",
+          "com.apple.mobile.softwareupdated",
+          "com.apple.apsd",
+          "com.apple.syncdefaultsd",
+          "com.apple.cloudd",
+          "com.apple.bird",
+          "com.apple.itunescloudd",
+          "com.apple.icloud.fmfd",
+          "com.apple.icloud.findmydeviced",
+          "com.apple.findmy.findmylocated",
+          "com.apple.keychainsharingmessagingd",
+          "com.apple.newsd",
+          "com.apple.weatherd",
+          "com.apple.gamed",
+          "com.apple.GameController.gamecontrollerd",
+          "com.apple.healthd",
+          "com.apple.healthappd",
+          "com.apple.healthrecordsd",
+          "com.apple.biometrickitd.mesa",
+          "com.apple.biomed",
+          "com.apple.chronod",
+          "com.apple.knowledgeconstructiond",
+          "com.apple.spotlightknowledged",
+          "com.apple.coreservices.useractivityd",
+          "com.apple.sharingd",
+          "com.apple.nfcd",
+          "com.apple.wifivelocityd",
+          "com.apple.siri.sirireaderd",
+          "com.apple.sirittsd",
+          "com.apple.SiriTTSTrainingAgent",
+      };
       unsigned pos = 0;
       auto append = [&](const char *s) {
         while (*s && pos + 1u < sizeof(policy)) policy[pos++] = *s++;
@@ -1278,6 +1328,13 @@ int j716f_skip_setup_plist(unsigned index, const char **path, const uint8_t **da
           append("<key>");
           append(job);
           append("</key><true/>");
+        }
+        if (lite >= 2u) {
+          for (const char *job : kTabletJobs) {
+            append("<key>");
+            append(job);
+            append("</key><true/>");
+          }
         }
       } else {
         append("<key>com.apple.watchdogd</key><true/>");
