@@ -203,7 +203,23 @@ workflows:
           python3 "$WS/UniXNU/scripts/bundle-ipsw-trust.py" "$TRUST_BUNDLE" \
             "$WS/UniXNU/out/ipsw/21H461/044-76040-038.dmg.trustcache" \
             "$WS/UniXNU/out/ipsw/21H461/044-76034-038.dmg.trustcache"
-          scripts/package.sh --os "$OS_TARGET" --uefi "$WS/uefi-j716f" --data-ramdisk "$DATA_SEED" --trust-cache "$TRUST_BUNDLE"
+          # The step log the API hands back is only its last ~16 KB, and the kernel bootstrap pass always ends its link with
+          # "symbol(s) not found" (the device objects are not in that pass), so a real failure that began pages earlier was
+          # invisible. Keep the whole log in a file and end this step with the lines that tell the failure apart.
+          rc=0
+          scripts/package.sh --os "$OS_TARGET" --uefi "$WS/uefi-j716f" --data-ramdisk "$DATA_SEED" --trust-cache "$TRUST_BUNDLE" > "$WS/package.log" 2>&1 || rc=$?
+          if [ "$rc" = 0 ]; then
+            tail -n 5 "$WS/package.log" | cut -c1-240
+            exit 0
+          fi
+          echo "package.sh exited $rc"
+          echo "--- diagnostics (first 30 matches)"
+          grep -n -E -m 30 'error:|undefined reference|URLError|timed out|Traceback|No such file|does not|failed' "$WS/package.log" | cut -c1-220 || true
+          for a in $(grep -o -E '/[^ ]*archive-[0-9]+-[^ ]*\.log' "$WS/package.log" | sort -u | tail -2); do
+            echo "--- tail of $a"
+            tail -n 35 "$a" | cut -c1-220 || true
+          done
+          exit "$rc"
 
       - name: Collect images
         script: |
@@ -214,18 +230,5 @@ workflows:
           find "$WS/UniXNU/out/j716f" -type f \( -name boot.img -o -name payload.img -o -name kernel.macho -o -name package.manifest.json \) -exec cp -v {} "$DEVICE/xpad-artifacts/" \;
           cp -v "$WS/tb371fc-data-seed-artifact/data-21H461.dbr" "$WS/tb371fc-data-seed-artifact/data-21H461.json" "$DEVICE/xpad-artifacts/"
           ls -la "$DEVICE/xpad-artifacts"
-      - name: Collect build logs (runs even after a failure)
-        always: true
-        script: |
-          set -u
-          DEVICE="${CM_BUILD_DIR:-$PWD}"
-          WS="$(dirname "$DEVICE")"
-          mkdir -p "$DEVICE/xpad-artifacts/logs"
-          find "$WS/UniXNU/out" -type f \( -name '*.log' -o -name '*.txt' \) -size -3M 2>/dev/null | head -300 | while read -r f; do
-            rel=${f#"$WS/"}
-            mkdir -p "$DEVICE/xpad-artifacts/logs/$(dirname "$rel")" && cp "$f" "$DEVICE/xpad-artifacts/logs/$rel" 2>/dev/null || true
-          done
-          echo "collected $(find "$DEVICE/xpad-artifacts/logs" -type f | wc -l | tr -d ' ') log files"
     artifacts:
       - xpad-artifacts/*
-      - xpad-artifacts/logs/**
