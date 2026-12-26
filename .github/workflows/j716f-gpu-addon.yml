@@ -271,6 +271,7 @@ jobs:
 
           # xpad: the device repo's AdrenoMetal patches on top of the iOS 17 adaptations above. Checked out from the
           # workflow's own repository so the addon build and the package build stay on the same plugin source.
+          import os
           import subprocess
           device_repo = Path(os.environ.get('XPAD_DEVICE_REPO', '/tmp/xpad-device'))
           if not device_repo.exists():
