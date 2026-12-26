@@ -87,14 +87,15 @@ jobs:
           PY2
           grep -n "kCtlFlush=" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-200
 
-      - name: Add the boot-arg gated smaller render size with DPU upscaling
+      - name: Add the boot-arg gated early swap retirement to direct scanout
         if: ${{ !inputs.check_only }}
         run: |
-          # fb-render-w/fb-render-h: the compositor renders that size and the two VIG pipes upscale it
-          # (QSEED3LITE). Off without the arguments: the display is unchanged. Each anchor must match the
-          # pinned revision exactly, so the step fails loudly on a core update instead of dropping the feature.
-          python3 device/scripts/patch-gopframebuffer-render-scale.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
-          grep -n "render scale\|renderSize(renderWidth\|renderScale();" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-160
+          # fb-flip-retire=1: a direct-scanned frame's swap retires at the flip, not at the panel's latch, so the compositor
+          # renders the next frame during the wait for the panel instead of after it (17 ms a frame became one vblank too
+          # many at 60 Hz). Off without the argument. Each anchor must match the pinned revision exactly, so the step fails
+          # loudly on a core update instead of silently dropping the feature.
+          python3 device/scripts/patch-gopframebuffer-flip-retire.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+          grep -n "flip-retire\|fb-flip-retire\|flipRetired" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-150
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
