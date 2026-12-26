@@ -269,6 +269,21 @@ jobs:
           fe.write_text(fe_txt.replace(rp_old, rp_new, 1))
           print('PASS: Patched NativeBridgeMetalFrontend.mm for iOS 17 XR10->RGBA16Float, EXC_GUARD, pipelineLibrary SPI, and full refusal telemetry')
 
+          # xpad: the device repo's AdrenoMetal patches on top of the iOS 17 adaptations above. Checked out from the
+          # workflow's own repository so the addon build and the package build stay on the same plugin source.
+          import subprocess
+          device_repo = Path(os.environ.get('XPAD_DEVICE_REPO', '/tmp/xpad-device'))
+          if not device_repo.exists():
+              subprocess.run(['git', 'clone', '--quiet', '--depth', '1',
+                              os.environ.get('XPAD_DEVICE_URL', 'https://github.com/YutaoChou/UniXNU-tb371fc-hajimi.git'),
+                              '-b', os.environ.get('XPAD_DEVICE_BRANCH', 'xpad/addon-pipeperf'), str(device_repo)], check=True)
+          applied = []
+          for patch in sorted(Path(device_repo, 'patches', 'unixnu-core').glob('0005-*.patch')):
+              subprocess.run(['git', '-C', 'drivers/AdrenoMetal', 'apply', '--check', str(patch)], check=True)
+              subprocess.run(['git', '-C', 'drivers/AdrenoMetal', 'apply', str(patch)], check=True)
+              applied.append(patch.name)
+          print('PASS: applied device AdrenoMetal patches:', applied)
+
           # 3. Public iphoneos SDK libSystem.B.tbd omits mach_vm_remap / mach_vm_deallocate / mach_vm_read_overwrite.
           #    Resolve them dynamically via libc::dlsym(RTLD_DEFAULT, ...) with vm_* fallback (identical 64-bit arm64 ABI).
           hm = Path('drivers/AdrenoMetal/bridge/NativeMetalHostMapping.rs')
