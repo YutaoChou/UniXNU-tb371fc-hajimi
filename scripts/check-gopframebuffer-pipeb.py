@@ -42,7 +42,7 @@ def between(start: str, end: str) -> str:
 
 
 blocks = {
-    'STATE': between('    // fb-pipe=1: the GPU client copies', 'pipeTimeouts=0,pipeUnretired=0,pipeTakes=0;\n'),
+    'STATE': between('    // fb-pipe=1: the GPU client copies', 'pipeTimeouts=0,pipeUnretired=0,pipeTakes=0,pipeTimeoutRun=0;\n'),
     'METHODS': between('    // ---- fb-pipe: the frame pipeline', '    // Back to the boot loader\'s memory'),
     'LATCH': between('    void latchTick() {\n', '        if(pipeReady>=0){pipeFlip(pipeReady);kickSwapQueue();}\n    }\n'),
     'KICK': between('    bool kicking=false,rekick=false;\n', '        kicking=false;\n    }\n').replace(' override', ''),
@@ -120,7 +120,7 @@ struct Scenario {
     double copyFail=0;            // share of copies the client loses
     uint64_t copyMinNs=1000000,copyMaxNs=4000000,renderNs=11000000;
     unsigned halfEvery=0;         // every n-th frame is half float
-    unsigned hangAt=0;            // from this submitted frame on the client takes its next offer and completes it 400 ms later
+    unsigned hangAt=0;            // from this submitted frame on the client takes every offer and completes it 600 ms later
     unsigned cancelEvery=0;       // the family cancels its swaps every n shown frames
     unsigned blankEvery=0;        // every n-th submitted frame is a blank swap (the lock screen's black: no surface)
     bool unmappable=false;        // the display engine's window cannot take the private frames (no direct scanout either)
@@ -436,7 +436,7 @@ bool native_legacy_gpu_offer(void *display,IOMemoryDescriptor *,uint64_t,uint32_
     NativeLegacyDisplay *display_=d;
     Req *copied=g_family.empty()?nullptr:g_family.front();   // the frame whose swap is being offered (the family's head until it retires)
     if(S.hangAt && g_submitted>=S.hangAt) {   // the client hangs on this one
-        after(400000000,[display_,copied]{g_offerOutstanding=false;display_->gpuComplete(kIOReturnAborted,copied);});
+        after(600000000,[display_,copied]{g_offerOutstanding=false;display_->gpuComplete(kIOReturnAborted,copied);});   // past the 400 ms watchdog
         return true;
     }
     const uint64_t ns=std::uniform_int_distribution<uint64_t>(S.copyMinNs,S.copyMaxNs)(g_rng);
@@ -557,8 +557,8 @@ int main(int argc,char **argv) {
     halves.halfEvery=7;
     Scenario cancels={"family cancels every 200 shown frames"};
     cancels.cancelEvery=200;
-    Scenario longCopy{"copies 12-16 ms"};
-    longCopy.copyMinNs=12000000;longCopy.copyMaxNs=16000000;
+    Scenario longCopy{"copies 16-20 ms"};
+    longCopy.copyMinNs=16000000;longCopy.copyMaxNs=20000000;
     Scenario slowCompositor={"compositor 20 ms a frame"};
     slowCompositor.renderNs=20000000;
     Scenario slowCopy{"copies 6-8 ms"};

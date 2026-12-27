@@ -23,9 +23,10 @@ So the compositor renders frame N+1 while the GPU copies frame N, and the latch 
 the display costs a copy plus a latch, and the gate `transferred` only closes while a swap is the family's still.
 
 Five things turn the pipeline off for the rest of the boot and put the frames back on the display's own paths: no completion
-from the client within 150 ms, three copies failed in a row, the private frames could not be mapped, a family that
-completes no swap at the take (eight in a row refused), or a copy that takes over 8 ms on copies 33..64 (in the model a
-longer one leaves the display slower than the gate). A frame whose copy was
+from the client within 400 ms three times in a row (one is a frame lost behind other work on the GPU's ring: the first boot
+on TB371FC had a 151 ms one), three copies failed in a row, the private frames could not be mapped, a family that
+completes no swap at the take (eight in a row refused), or a copy that takes over 15 ms once the boot storm is over
+(copies 512..576: as long as the direct path's whole frame). A frame whose copy was
 lost goes out through the direct path when its swap is still pending. Every step is on the display's work loop
 (gpuComplete runs its completion through runAction, like the original).
 
@@ -83,7 +84,7 @@ replace(
     '    // flip. pipeMemory stays set from the first mapping on: the frames the engine scans from then on are these, so the screenshot\n'
     '    // reads them. Without fb-pipe nothing of this runs.\n'
     '    static constexpr unsigned kPipeSlots=2,kPipeFirstDpuSlot=4;\n'
-    '    static constexpr uint64_t kPipeCopyTimeoutNs=150000000ull,kPipeSlowCopyNs=8000000ull;\n'
+    '    static constexpr uint64_t kPipeCopyTimeoutNs=400000000ull,kPipeSlowCopyNs=15000000ull;\n'
     '    enum : uint8_t {PipeFree,PipeFilling,PipeReady,PipePending,PipeShown};\n'
     '    IOMemoryDescriptor *pipeMemory=nullptr;\n'
     '    IOMemoryMap *pipeMap=nullptr;\n'
@@ -97,7 +98,7 @@ replace(
     '    bool pipeLatching=false,pipeScanning=false,pipeOn=false,pipeTried=false;\n'
     '    IOTimerEventSource *pipeTimer=nullptr;\n'
     '    uint64_t pipeOfferAt=0,pipeCopyNs=0,pipeCopyMaxNs=0,pipeLatchNs=0,pipeLatchMaxNs=0,pipeCopyMark=0;\n'
-    '    uint32_t pipeStride=0,pipeFrames=0,pipeWaits=0,pipeRefused=0,pipeFails=0,pipeFailRun=0,pipeTimeouts=0,pipeUnretired=0,pipeTakes=0;\n')
+    '    uint32_t pipeStride=0,pipeFrames=0,pipeWaits=0,pipeRefused=0,pipeFails=0,pipeFailRun=0,pipeTimeouts=0,pipeUnretired=0,pipeTakes=0,pipeTimeoutRun=0;\n')
 
 # startDirect: the pipeline's watchdog timer, made and torn down with the other two.
 replace(
@@ -255,12 +256,14 @@ replace(
     '            if(pipeFailRun>=3) {pipeOn=false;IOLog("[fb] pipe: three copies failed in a row (last status 0x%x); the pipeline is off for this boot\\n",(unsigned)status);}\n'
     '            pipeState[slot]=PipeFree;gpuRetired=false;transferred=false;kickSwapQueue();return;\n'
     '        }\n'
-    '        pipeFailRun=0;pipeFrames=pipeFrames+1;pipeCopyNs=pipeCopyNs+ns;if(ns>pipeCopyMaxNs)pipeCopyMaxNs=ns;\n'
-    '        // A copy longer than a latch and a half has no frame left to overlap: judged once, on copies 33..64 (the first ones run cold).\n'
-    '        if(pipeFrames==32u)pipeCopyMark=pipeCopyNs;\n'
-    '        if(pipeFrames==64u && (pipeCopyNs-pipeCopyMark)/32u>kPipeSlowCopyNs) {\n'
-    '            pipeOn=false;IOLog("[fb] pipe: a copy takes %llu us, more than the frame it overlaps; the pipeline is off for this boot\\n",\n'
-    '                                (uint64_t)((pipeCopyNs-pipeCopyMark)/32000u));\n'
+    '        pipeFailRun=0;pipeTimeoutRun=0;pipeFrames=pipeFrames+1;pipeCopyNs=pipeCopyNs+ns;if(ns>pipeCopyMaxNs)pipeCopyMaxNs=ns;\n'
+    '        // A copy slower than the direct path\'s whole frame (17 ms) leaves nothing to gain: judged once the boot storm is over,\n'
+    '        // on copies 512..576 (the first ones wait behind the first screens\' rendering: 31 ms for the first on TB371FC, 151 ms\n'
+    '        // during the boot storm of 2026-12-27).\n'
+    '        if(pipeFrames==511u)pipeCopyMark=pipeCopyNs;\n'
+    '        if(pipeFrames==575u && (pipeCopyNs-pipeCopyMark)/64u>kPipeSlowCopyNs) {\n'
+    '            pipeOn=false;IOLog("[fb] pipe: a copy takes %llu us, as long as the direct path\'s frame; the pipeline is off for this boot\\n",\n'
+    '                                (uint64_t)((pipeCopyNs-pipeCopyMark)/64000u));\n'
     '        }\n'
     '        native_legacy_transfer_observed(kIOReturnSuccess,request,gpuLength);\n'
     '        gpuRetired=false;\n'
@@ -293,19 +296,22 @@ replace(
     '        if(pipeReady>=0)pipeFlip(pipeReady);\n'
     '        kickSwapQueue();\n'
     '    }\n'
-    '    // No completion from the client in time (it hung, or went away without its abort): the frame in flight is lost and the pipeline\n'
-    '    // stays off for this boot; the frames take the display\'s own paths. A completion that still comes finds no request.\n'
-    '    void pipeTick() {\n'
+    '    // No completion from the client in time: the frame in flight is lost. One copy can wait that long behind other work on the GPU\'s\n'
+    '    // one ring (the first screens of a boot: 151 ms on TB371FC, 2026-12-27, when a single such wait turned the pipeline off and\n'
+    '    // the boot ran on the direct path); three in a row mean a client that hangs or went away without its abort, and then the\n'
+    '    // pipeline stays off for this boot. A completion that still comes finds no request.\n'    '    void pipeTick() {\n'
     '        if(pipeFill<0)return;\n'
     '        uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-pipeOfferAt,&ns);\n'
     '        if(ns<kPipeCopyTimeoutNs) {pipeTimer->setTimeoutUS(2000);return;}\n'
-    '        pipeTimeouts=pipeTimeouts+1;\n'
-    '        const int slot=pipeFill;pipeFill=-1;pipeState[slot]=PipeFree;\n'
+    '        pipeTimeouts=pipeTimeouts+1;pipeTimeoutRun=pipeTimeoutRun+1;\n'    '        const int slot=pipeFill;pipeFill=-1;pipeState[slot]=PipeFree;\n'
     '        if(!pipeRetired[slot])pipeBypassRequest=pipeSwap[slot];\n'
     '        gpuRequest=nullptr;gpuRetired=false;\n'
     '        native_legacy_early_failures=native_legacy_early_failures+1;native_legacy_gpu_fallback_observed(kIOReturnTimeout);\n'
-    '        IOLog("[fb] pipe: no completion in %llu us; the pipeline is off for this boot\\n",(uint64_t)(ns/1000));\n'
-    '        pipeOn=false;transferred=false;kickSwapQueue();\n'
+    '        if(pipeTimeoutRun>=3) {\n'
+    '            pipeOn=false;IOLog("[fb] pipe: no completion in %llu us, three in a row; the pipeline is off for this boot\\n",(uint64_t)(ns/1000));\n'
+    '        } else\n'
+    '            IOLog("[fb] pipe: no completion in %llu us (the %u. in a row); the frame is lost, the pipeline stays on\\n",(uint64_t)(ns/1000),pipeTimeoutRun);\n'
+    '        transferred=false;kickSwapQueue();\n'
     '    }\n'
     '    // Back to the boot loader\'s memory (the blank frame and the copy are drawn there).\n'
     '    void directToBoot() {\n')
