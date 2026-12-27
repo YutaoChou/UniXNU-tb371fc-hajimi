@@ -7,7 +7,7 @@
 //   dpu-scanout=1   Enable Stage-1 translation on the firmware Display SMMU context bank (CB 4,
 //                   SID 0x820 mask 0x402) with identity blocks for 0x80000000..0xFFFFFFFF
 //                   (preserving 0x9C000000 boot GOP) and 6 x 32 MiB 4 KiB windows at 0x10000000 (four for direct
-                   scanout, two for the fb-pipe private frames).
+//                   scanout, two for the fb-pipe private frames).
 //                   Watches CB_FSR for 50 ms and automatically reverts on any fault.
 //   dpu-scanout=2   Same as =1 plus NativeLegacyDisplay zero-copy direct scanout on VIG0/VIG1
 //                   (0x4000 / 0x6000) via CTL0_FLUSH (0x1018 = 0x3).
