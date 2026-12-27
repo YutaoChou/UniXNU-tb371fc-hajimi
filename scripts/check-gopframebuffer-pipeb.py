@@ -20,7 +20,9 @@ frames until it has shown `frames` of them or the model's clock runs out, and af
 Scenarios: steady state (and the same without fb-pipe, to see the gain), the family refusing the completion at the take
 (the pipeline must then turn itself off and give the gate's pace back), random refusals, lost copies, a client that hangs
 until the watchdog turns the pipeline off, a client that comes late or never, no presenter, half-float frames in between,
-the family cancelling its swaps, slow and long copies, a slow and a fast compositor. Needs clang++.
+the family cancelling its swaps, slow and long copies, a slow and a fast compositor, blank swaps in between, and a display
+engine that cannot scan the private frames (the frames must then still reach the panel, by the copy to the boot memory, and
+nothing may be offered to the client). Needs clang++.
 """
 import subprocess
 import sys
@@ -50,9 +52,12 @@ blocks = {
                       '        transferred=false;\n        kickSwapQueue();\n    }\n'),
     'TOBOOT': between('    void directToBoot() {\n', 'native_legacy_direct[8]=native_legacy_direct[8]+1;\n    }\n'),
     'CANCEL': between('        heldRequest=nullptr;heldSurface=nullptr;heldMemory=nullptr;pipeBypassRequest=nullptr;\n',
-                      'pipeFill=-1;pipeReady=-1;if(pipeTimer)pipeTimer->cancelTimeout();\n'),
+                      'if(pipeFill<0 && pipeTimer)pipeTimer->cancelTimeout();if(pipeFill>=0)gpuRequest=pipeSwap[pipeFill];\n'),
+    'WAIT_LINE': between('        // fb-pipe: a copy in flight or a pipeline flip latching ends with a kick of the queue;',
+                         '        if(pipeFill>=0 || pipeLatching) {pipeWaits=pipeWaits+1;stat(2);return;}\n'),
     'OFFER_LINE': between('        if(!half && offerPipe(request,', 'video.v_rowBytes))return;\n'),
-    'OWN_OFFER_LINE': between('        if(!gpuBypass && !pipeMemory && native_legacy_gpu_offer(this,memory,', 'NGP_BGRX8888)) {\n'),
+    'OWN_OFFER_LINE': between('        if(!gpuBypass && !pipeMemory && !native_legacy_pipe_slots() && native_legacy_gpu_offer(this,memory,',
+                              'NGP_BGRX8888)) {\n'),
 }
 
 MODEL = r'''
@@ -117,6 +122,8 @@ struct Scenario {
     unsigned halfEvery=0;         // every n-th frame is half float
     unsigned hangAt=0;            // from this submitted frame on the client takes its next offer and completes it 400 ms later
     unsigned cancelEvery=0;       // the family cancels its swaps every n shown frames
+    unsigned blankEvery=0;        // every n-th submitted frame is a blank swap (the lock screen's black: no surface)
+    bool unmappable=false;        // the display engine's window cannot take the private frames (no direct scanout either)
     unsigned frames=1200;
 };
 static Scenario S;
@@ -172,7 +179,7 @@ struct IOWorkLoop : OSObject {IOReturn addEventSource(OSObject*){return 0;}IORet
 
 // ---- the family's queue, the compositor, the GPU client, the engine
 enum End {Stuck,Shown,Superseded,Cancelled};   // a completed frame that was neither shown nor superseded is lost
-struct Req {uint32_t seq;bool half;End end=Stuck;bool completed=false;};
+struct Req {uint32_t seq;bool half,blank;End end=Stuck;bool completed=false;};
 typedef Req OriginalLegacySwapRequest;
 static std::deque<Req *> g_family;        // pending swaps, head first
 static Req *g_current=nullptr;            // from activateOnlyPendingSwap to completeCurrentSwap
@@ -301,16 +308,29 @@ __KICK__
 __FINISH__
 __RETIRE__
 __TOBOOT__
-    // The kick, in the real order: the pipeline first, then the direct flip, then the boot memory with the display's own GPU
-    // copy or the CPU copy. The blank frame and the half-float diagnostics are left out; a half frame never goes to the pipeline.
+    // The kick, in the real order: the wait for what the pipeline has in flight, the blank frame, the pipeline, the direct
+    // flip, then the boot memory with the display's own GPU copy or the CPU copy. The half-float diagnostics are left out; a
+    // half frame never goes to the pipeline.
     void kickOnce() {
         stat(1);
         if(transferred){stat(2);TRACE("kick: gate closed, head=%u",g_family.empty()?0:g_family.front()->seq);return;}
         const OriginalLegacySwapRequest *request=pendingSwapRequest();
         if(!request || !isValidated(request)){stat(4);return;}
-        TRACE("kick frame %u half=%d fill=%d ready=%d pending=%d shown=%d slots=%u/%u latchRequest=%d boot=%d",
-              const_cast<Req *>(request)->seq,const_cast<Req *>(request)->half,pipeFill,pipeReady,pipePending,pipeShown,pipeState[0],pipeState[1],latchRequest!=nullptr,directBoot);
+__WAIT_LINE__
+        TRACE("kick frame %u half=%d blank=%d fill=%d ready=%d pending=%d shown=%d slots=%u/%u latchRequest=%d boot=%d",
+              const_cast<Req *>(request)->seq,const_cast<Req *>(request)->half,const_cast<Req *>(request)->blank,pipeFill,pipeReady,pipePending,pipeShown,
+              pipeState[0],pipeState[1],latchRequest!=nullptr,directBoot);
         const bool half=const_cast<Req *>(request)->half;
+        if(const_cast<Req *>(request)->blank) {
+            // Validated blank swap (all layers disabled over black): the boot memory is scanned and filled black, and the swap completes at once.
+            g_bootFrame=const_cast<Req *>(request);
+            directToBoot();
+            shadowValid=false;transferred=true;
+            native_legacy_transfer_observed(kIOReturnSuccess,request,0);
+            TRACE("blank frame %u to the boot memory",const_cast<Req *>(request)->seq);
+            finishTransfer(request);
+            return;
+        }
         OSObject *surface=nullptr;IOMemoryDescriptor *memory=nullptr;
         PE_Video video={};video.v_rowBytes=11776;
         const uint64_t sourceStride=11776,length=kFrameBytes;const uint32_t width=2944,height=1840;
@@ -332,13 +352,20 @@ __OWN_OFFER_LINE__
         shadowValid=false;transferred=true;countFormat(8);
         if(!half)++g_cpuFrames;   // a full frame takes this path only when the display cannot do better: never with the pipeline mapped
         g_bootFrame=const_cast<Req *>(request);
+        // Without direct scanout the engine simply keeps scanning the boot memory (directToBoot is a no-op): the frame drawn there is
+        // on the panel at the engine's next refresh, as after a flip to it.
+        if(!directOn)flip(kBootIova,kBootStride);
         native_legacy_transfer_observed(kIOReturnSuccess,request,length);
         TRACE("frame %u by the CPU copy",const_cast<Req *>(request)->seq);
         finishTransfer(request);
         TRACE("frame %u after finishTransfer: transferred=%d completed=%d",const_cast<Req *>(request)->seq,transferred,const_cast<Req *>(request)->completed);
     }
     // The GPU client's completion (on the work loop here, as gpuComplete's runAction has it).
-    void gpuComplete(int status) {finishGpuSwap(status);}
+    void gpuComplete(int status,Req *copied) {
+        // The client completes the copy it was given: the display must still hold that frame's request, or take none.
+        if(copied && copied->end==Cancelled && gpuRequest && gpuRequest!=copied)fail("a copy's completion is taken for another frame's offer");
+        finishGpuSwap(status);
+    }
     // The family cancels its swaps: the original lines, then the pipeline's.
     void cancelSwapsAfterTimeout() {
         for(auto &entry:validated)entry=nullptr;
@@ -407,16 +434,17 @@ bool native_legacy_gpu_offer(void *display,IOMemoryDescriptor *,uint64_t,uint32_
     g_offerOutstanding=true;
     TRACE("offer taken slot=%u frame %u",slot,g_family.empty()?0:g_family.front()->seq);
     NativeLegacyDisplay *display_=d;
+    Req *copied=g_family.empty()?nullptr:g_family.front();   // the frame whose swap is being offered (the family's head until it retires)
     if(S.hangAt && g_submitted>=S.hangAt) {   // the client hangs on this one
-        after(400000000,[display_]{g_offerOutstanding=false;display_->gpuComplete(kIOReturnAborted);});
+        after(400000000,[display_,copied]{g_offerOutstanding=false;display_->gpuComplete(kIOReturnAborted,copied);});
         return true;
     }
     const uint64_t ns=std::uniform_int_distribution<uint64_t>(S.copyMinNs,S.copyMaxNs)(g_rng);
-    after(ns,[display_]{
+    after(ns,[display_,copied]{
         g_offerOutstanding=false;
         const int status=S.copyFail && std::uniform_real_distribution<double>(0,1)(g_rng)<S.copyFail?kIOReturnError:0;
-        TRACE("copy done status=%d fill=%d",status,display_->pipeFill);
-        display_->gpuComplete(status);
+        TRACE("copy done status=%d fill=%d for frame %u",status,display_->pipeFill,copied?copied->seq:0);
+        display_->gpuComplete(status,copied);
     });
     return true;
 }
@@ -424,13 +452,15 @@ IOMemoryDescriptor *native_legacy_pipe_memory(void) {
     static IOMemoryDescriptor *frames=new IOMemoryDescriptor(2);frames->retain();return frames;
 }
 unsigned native_legacy_pipe_slots(void) {return S.presenter && S.fbPipe?2u:0u;}
-uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *,unsigned count) {return slot<6 && count<=8192?0x10000000u+slot*0x2000000u:0u;}
+uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *,unsigned count) {
+    return !S.unmappable && slot<6 && count<=8192?0x10000000u+slot*0x2000000u:0u;
+}
 
 // ---- the compositor
 static void submitFrame() {
-    Req *r=new Req{++g_submitted,S.halfEvery && g_submitted%S.halfEvery==0,Stuck};
+    Req *r=new Req{++g_submitted,S.halfEvery && g_submitted%S.halfEvery==0,S.blankEvery && g_submitted%S.blankEvery==0,Stuck};
     g_all.push_back(r);g_family.push_back(r);g_display->addValidated(r);
-    TRACE("submit frame %u half=%d",r->seq,r->half);
+    TRACE("submit frame %u half=%d blank=%d",r->seq,r->half,r->blank);
     g_display->kickSwapQueue();
 }
 
@@ -439,13 +469,13 @@ static void engineLatched(uint64_t iova,Req *r) {
     g_scannedIova=iova;
     TRACE("engine latched iova=%#x frame=%u",iova,r?r->seq:0);
     if(!r)return;
-    if(r->end!=Stuck)fail("a frame reached the panel twice");
-    r->end=Shown;g_shown.push_back(r->seq);
+    if(r->end==Shown || r->end==Superseded)fail("a frame reached the panel twice");
+    r->end=Shown;g_shown.push_back(r->seq);   // a frame the family cancelled may still be shown: the pipeline's copy in flight then
     if(S.cancelEvery && g_shown.size()%S.cancelEvery==0) {
         // the family gives up on its swaps: the display forgets them, the compositor submits again later
         for(Req *p:g_family)p->end=Cancelled;
         g_family.clear();g_current=nullptr;g_display->cancelSwapsAfterTimeout();
-        if(g_submitted<S.frames)after(S.renderNs,submitFrame);
+        if(g_submitted<S.frames)after(1000000,submitFrame);   // the compositor submits again at once: its stuck swap is gone
     }
 }
 
@@ -493,8 +523,11 @@ static int run(const Scenario &s,unsigned index) {
     int bad=0;
     if(stuck){fprintf(stderr,"FAIL %s: %u frames never completed\n",S.name,stuck);bad=1;}
     // Only a half-float frame (which never goes to the pipeline) is drawn by the CPU; a full frame that lands there was
-    // taken by the boot memory's path while a latch was in flight (the wait offerPipe starts with) or with no frame to wait for.
-    if(g_cpuFrames){fprintf(stderr,"FAIL %s: %u full frames went through the CPU copy into the boot memory\n",S.name,g_cpuFrames);bad=1;}
+    // taken by the boot memory's path while a latch was in flight (the wait offerPipe starts with) or with no frame to wait
+    // for. The exception is a display engine that cannot scan the private frames at all: then that copy is the frame's only way.
+    if(g_cpuFrames && !S.unmappable){fprintf(stderr,"FAIL %s: %u full frames went through the CPU copy into the boot memory\n",S.name,g_cpuFrames);bad=1;}
+    if(S.unmappable && (g_fallbacks || g_display->pipeFrames || g_display->pipeOn))
+        {fprintf(stderr,"FAIL %s: the pipeline ran without scannable frames\n",S.name);bad=1;}
     if(g_submitted<S.frames && !S.cancelEvery){fprintf(stderr,"FAIL %s: only %u frames submitted\n",S.name,g_submitted);bad=1;}
     // a frame is lost only through a counted failure (a lost copy, the watchdog)
     if(lost>g_fallbacks){fprintf(stderr,"FAIL %s: %u frames lost without a counted failure (%u)\n",S.name,lost,g_fallbacks);bad=1;}
@@ -534,8 +567,12 @@ int main(int argc,char **argv) {
     fastRender.renderNs=5000000;
     Scenario fastBoth{"compositor 5 ms, copies 1-2 ms"};
     fastBoth.renderNs=5000000;fastBoth.copyMinNs=1000000;fastBoth.copyMaxNs=2000000;
+    Scenario blanks{"every 5th frame blank (the lock screen)"};
+    blanks.blankEvery=5;
+    Scenario unmappable{"no direct scanout, frames unmappable"};
+    unmappable.unmappable=true;unmappable.direct=false;
     const Scenario all[]={steady,baseline,take,randomRefuse,lostCopies,hang,late,never,noPresenter,halves,cancels,slowCopy,fastRender,fastBoth,
-                          longCopy,slowCompositor};
+                          longCopy,slowCompositor,blanks,unmappable};
     int bad=0;
     double rate[sizeof(all)/sizeof(all[0])]={};
     bool pipeOnAtEnd[sizeof(all)/sizeof(all[0])]={};

@@ -29,12 +29,25 @@ longer one leaves the display slower than the gate). A frame whose copy was
 lost goes out through the direct path when its swap is still pending. Every step is on the display's work loop
 (gpuComplete runs its completion through runAction, like the original).
 
+The copy needs no wait for the GPU: the compositor submits a swap when its command buffer is scheduled (counter [9] of the
+direct scanout), the runtime submits every queue through one FIFO to the device's one Vulkan queue, and every client
+submits to the kernel's one ring, which runs jobs in order (metal2vulkan-runtime queue.rs, turnip-darwin-kmd.patch). So the
+copy runs right after the render of its own frame and before the next frame's, which the compositor submits about 4 ms
+after the take. A drain wait before the offer would put the copy behind that next render instead: the copy would read it.
+
+Two things the display's own paths must never do while the pipeline has something in flight. A blank or half-float frame
+(the lock screen's black, sleep) goes out between the frames, never under a copy (the copied frame would be flipped on top
+of it) or a pipeline latch (its latch would be taken for the pipeline's): it waits for the kick that ends either. And the
+display's own GPU copy is never offered while the client's scanout memory is the private frames: without direct scanout, or
+when the frames could not be mapped, the engine never scans them, and a frame copied there would never be seen (the panel
+stays on its boot picture). Such frames take the copy to the boot memory instead.
+
 Reported every 128 frames on the boot log: [fb] pipe: frames, waits (frames that had to wait for a copy or a latch), refused
 (the client took nothing), fails, timeouts, unretired (swaps the family would not complete at the offer), the mean and
 longest offer-to-copied time, and the mean and longest latch time.
 
 Without fb-pipe, with a presenter that gives no frames, or before the presenter exists, every path is the original one.
-Fourteen exact-anchor replacements, each required to match the pinned revision (after the two scripts above) exactly once.
+Fifteen exact-anchor replacements, each required to match the pinned revision (after the two scripts above) exactly once.
 """
 import sys
 from pathlib import Path
@@ -67,8 +80,8 @@ replace(
     '    // scans, so the swap completes at the take. One frame is copied at a time (the presenter takes one offer): PipeFilling while\n'
     '    // the client copies, PipeReady once it has and a flip is still latching, PipePending from its flip to its latch, PipeShown\n'
     '    // until the next flip has latched, then PipeFree. pipeLatching tells the latch poll that the flip in flight is a pipeline\n'
-    '    // flip. pipeMemory stays set from the first mapping on: the GPU client\'s scanout memory is the private frames from then on,\n'
-    '    // so the display\'s own GPU copy (which writes the first of them) is never used again. Without fb-pipe nothing of this runs.\n'
+    '    // flip. pipeMemory stays set from the first mapping on: the frames the engine scans from then on are these, so the screenshot\n'
+    '    // reads them. Without fb-pipe nothing of this runs.\n'
     '    static constexpr unsigned kPipeSlots=2,kPipeFirstDpuSlot=4;\n'
     '    static constexpr uint64_t kPipeCopyTimeoutNs=150000000ull,kPipeSlowCopyNs=8000000ull;\n'
     '    enum : uint8_t {PipeFree,PipeFilling,PipeReady,PipePending,PipeShown};\n'
@@ -192,22 +205,21 @@ replace(
     '    // again); false when the client took nothing, and the caller\'s own paths take the frame as they would without fb-pipe.\n'
     '    bool offerPipe(const OriginalLegacySwapRequest *request,OSObject *surface,IOMemoryDescriptor *memory,uint64_t sourceStride,\n'
     '                   uint32_t width,uint32_t height,uint64_t length,uint64_t scanoutStride) {\n'
-    '        // A flip is latching: its completion kicks the queue again. The display\'s own paths must not take this frame meanwhile: their GPU\n'
-    '        // copy writes the first private frame, which the engine may be scanning, and their copy to the boot memory is not scanned.\n'
+    '        // A flip is latching: its completion kicks the queue again. The display\'s own paths must not take this frame meanwhile: the\n'
+    '        // engine may be scanning a private frame, and a copy to the boot memory is not scanned. (A frame is never offered while another\n'
+    '        // is being copied: the kick waits for that before it reaches the pipeline.)\n'
     '        if(latchRequest && pipeMemory) {pipeWaits=pipeWaits+1;stat(2);return true;}\n'
-    '        // The same frame again while its copy is in flight and its swap could not be completed at the take: it waits for that copy.\n'
-    '        for(unsigned k=0;k<kPipeSlots;++k)if(pipeSwap[k]==request && !pipeRetired[k] && pipeState[k]!=PipeFree) {stat(2);return true;}\n'
     '        // A frame the pipeline lost while its swap was still the family\'s goes out through the direct path now.\n'
     '        if(request==pipeBypassRequest) {pipeBypassRequest=nullptr;return false;}\n'
     '        if(gpuBypass)return false;\n'
     '        if(!pipeOn && (pipeTried || !startPipe()))return false;\n'
     '        int slot=-1;\n'
     '        for(unsigned k=0;k<kPipeSlots && slot<0;++k)if(pipeState[k]==PipeFree)slot=int(k);\n'
-    '        if(slot<0 || pipeFill>=0) {\n'
-    '            // No frame to copy into right now (one is being copied, or both are on their way to the panel or on it): whichever ends\n'
-    '            // first, the copy or the latch, kicks the queue again. With nothing in flight the bookkeeping went stale (a cancelled\n'
-    '            // swap, a stopped display): everything but the frames the engine scans or is about to scan is free again.\n'
-    '            if(pipeFill<0 && !latchRequest) {\n'
+    '        if(slot<0) {\n'
+    '            // Both frames are on their way to the panel or on it: the latch that ends first kicks the queue again. With nothing in\n'
+    '            // flight the bookkeeping went stale (a cancelled swap, a stopped display): everything but the frames the engine scans or is\n'
+    '            // about to scan is free again.\n'
+    '            if(!latchRequest) {\n'
     '                for(unsigned k=0;k<kPipeSlots;++k)if(pipeState[k]!=PipePending && pipeState[k]!=PipeShown)pipeState[k]=PipeFree;\n'
     '                pipeReady=-1;return offerPipe(request,surface,memory,sourceStride,width,height,length,scanoutStride);\n'
     '            }\n'
@@ -276,7 +288,8 @@ replace(
     '        stat(10);note(5,slot,nullptr);pipeLatchNs=pipeLatchNs+ns;if(ns>pipeLatchMaxNs)pipeLatchMaxNs=ns;\n'
     '        if(pipeShown>=0)pipeState[pipeShown]=PipeFree;\n'
     '        pipeState[slot]=PipeShown;pipeShown=slot;pipePending=-1;pipeLatching=false;latchRequest=nullptr;\n'
-    '        if(!pipeRetired[slot])finishTransfer(pipeSwap[slot],true);\n'
+    '        // A swap the family would not complete at the take completes here, as a direct flip\'s does; asked once, like theirs.\n'
+    '        if(!pipeRetired[slot]) {pipeRetired[slot]=true;finishTransfer(pipeSwap[slot],true);}\n'
     '        if(pipeReady>=0)pipeFlip(pipeReady);\n'
     '        kickSwapQueue();\n'
     '    }\n'
@@ -324,9 +337,23 @@ replace(
     '        primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);\n',
     '        if(pipeTimer) {pipeTimer->cancelTimeout();if(IOWorkLoop *loop=getWorkLoop())loop->removeEventSource(pipeTimer);OSSafeReleaseNULL(pipeTimer);}\n'
     '        pipeFill=-1;pipeReady=-1;pipePending=-1;pipeShown=-1;pipeLatching=false;pipeScanning=false;pipeOn=false;pipeTried=false;pipeBypassRequest=nullptr;\n'
+    '        OSSafeReleaseNULL(pipeMap);if(pipeMemory) {pipeMemory->complete();pipeMemory->release();pipeMemory=nullptr;}\n'
     '        directOn=false;\n'
     '        if(logicalPM){PMstop();logicalPM=false;}\n'
     '        primary=false;IOMobileFramebufferLegacy::stop(provider);OSSafeReleaseNULL(bootMapping);\n')
+
+# kickOnce: while a frame is being copied or a pipeline flip is latching, no frame goes out through the display's own paths. The
+# blank frame (further down, before anything else) and a half-float one draw the boot memory: under a copy in flight the copied
+# frame would be flipped on top of the black one when its copy ends, and their latch would be taken by the pipeline's poll.
+# Both end with a kick of the queue, which takes the frame again.
+replace(
+    '        if(!request || !isValidated(request)){stat(4);return;}\n'
+    '        // This bounded first-frame transfer preserves the original queue\'s\n',
+    '        if(!request || !isValidated(request)){stat(4);return;}\n'
+    '        // fb-pipe: a copy in flight or a pipeline flip latching ends with a kick of the queue; a blank or half-float frame drawn now\n'
+    '        // would have the copied frame flipped on top of it, and its latch taken for the pipeline\'s. It waits for that kick.\n'
+    '        if(pipeFill>=0 || pipeLatching) {pipeWaits=pipeWaits+1;stat(2);return;}\n'
+    '        // This bounded first-frame transfer preserves the original queue\'s\n')
 
 # kickOnce: the pipeline takes a BGRA frame before the direct and copy paths.
 replace(
@@ -334,20 +361,25 @@ replace(
     '        if(!half && offerPipe(request,surface,memory,sourceStride,width,height,length,video.v_rowBytes))return;\n'
     '        if(directOn && !half && !gpuBypass && latchRequest)stat(5);\n')
 
-# The display's own GPU copy writes the scanout memory the client maps, which is the first private frame once the pipeline
-# mapped them: with the pipeline's frames in use no frame goes that way (the direct path, or the copy to the boot memory).
+# The display's own GPU copy writes the scanout memory the client maps. With a presenter that hands out private frames (fb-pipe=1
+# with fb-gpu=1) that is the first of them, which the engine scans only through the pipeline: without direct scanout, or when
+# the frames could not be mapped, a frame copied there is never seen. So no frame goes that way then; it takes the copy to the
+# boot memory. (The client maps what the presenter started with, so there is no moment where the two disagree.)
 replace(
     '        if(!gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n',
-    '        if(!gpuBypass && !pipeMemory && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n')
+    '        if(!gpuBypass && !pipeMemory && !native_legacy_pipe_slots() && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {\n')
 
-# The family cancelled its swaps: forget the frames that were in flight; a completion that still comes finds no request.
+# The family cancelled its swaps: forget the frames that were copied and waiting; a completion of the display's own GPU copy that
+# still comes finds no request. The pipeline's copy in flight is left to finish: a completion that came for nothing would be
+# taken for the next offer's (the client completes one offer at a time, and a new frame can be offered before this copy ends),
+# so the frame keeps its request, goes out when it is copied, and its swap, if the family still holds it, completes at the latch.
 replace(
     '        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n'
     '        heldRequest=nullptr;heldSurface=nullptr;heldMemory=nullptr;\n',
     '        gpuRequest=nullptr;gpuRetired=false;transferred=false;\n'
     '        heldRequest=nullptr;heldSurface=nullptr;heldMemory=nullptr;pipeBypassRequest=nullptr;\n'
-    '        for(unsigned k=0;k<kPipeSlots;++k)if(pipeState[k]!=PipePending && pipeState[k]!=PipeShown)pipeState[k]=PipeFree;\n'
-    '        pipeFill=-1;pipeReady=-1;if(pipeTimer)pipeTimer->cancelTimeout();\n')
+    '        for(unsigned k=0;k<kPipeSlots;++k)if(pipeState[k]==PipeReady)pipeState[k]=PipeFree;\n'
+    '        pipeReady=-1;if(pipeFill<0 && pipeTimer)pipeTimer->cancelTimeout();if(pipeFill>=0)gpuRequest=pipeSwap[pipeFill];\n')
 
 path.write_text(text, encoding='utf-8')
 print('pipeb: fb-pipe=1 gives the display a frame pipeline over two private scanout frames (swap completes at the take, copy, flip, latch frees; watchdog and three-failure cutoff)')
