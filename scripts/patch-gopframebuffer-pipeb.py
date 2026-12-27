@@ -25,8 +25,8 @@ the display costs a copy plus a latch, and the gate `transferred` only closes wh
 Five things turn the pipeline off for the rest of the boot and put the frames back on the display's own paths: no completion
 from the client within 400 ms three times in a row (one is a frame lost behind other work on the GPU's ring: the first boot
 on TB371FC had a 151 ms one), three copies failed in a row, the private frames could not be mapped, a family that
-completes no swap at the take (eight in a row refused), or a copy that takes over 15 ms once the boot storm is over
-(copies 512..576: as long as the direct path's whole frame). A frame whose copy was
+completes no swap at the take (eight in a row refused), or a copy that takes over 15 ms several minutes after boot
+(copies 16384..16447: as long as the direct path's whole frame). A frame whose copy was
 lost goes out through the direct path when its swap is still pending. Every step is on the display's work loop
 (gpuComplete runs its completion through runAction, like the original).
 
@@ -257,11 +257,11 @@ replace(
     '            pipeState[slot]=PipeFree;gpuRetired=false;transferred=false;kickSwapQueue();return;\n'
     '        }\n'
     '        pipeFailRun=0;pipeTimeoutRun=0;pipeFrames=pipeFrames+1;pipeCopyNs=pipeCopyNs+ns;if(ns>pipeCopyMaxNs)pipeCopyMaxNs=ns;\n'
-    '        // A copy slower than the direct path\'s whole frame (17 ms) leaves nothing to gain: judged once the boot storm is over,\n'
-    '        // on copies 512..576 (the first ones wait behind the first screens\' rendering: 31 ms for the first on TB371FC, 151 ms\n'
-    '        // during the boot storm of 2026-12-27).\n'
-    '        if(pipeFrames==511u)pipeCopyMark=pipeCopyNs;\n'
-    '        if(pipeFrames==575u && (pipeCopyNs-pipeCopyMark)/64u>kPipeSlowCopyNs) {\n'
+    '        // A copy slower than the direct path\'s whole frame (17 ms) leaves nothing to gain: judged once, several minutes after\n'
+    '        // boot, on copies 16384..16447. The first ones wait behind the first screens\' rendering (31 ms for the first on TB371FC,\n'
+    '        // 151 ms during the boot storm of 2026-12-27, and the compositor still took 324 ms of CPU a frame three minutes in).\n'
+    '        if(pipeFrames==16383u)pipeCopyMark=pipeCopyNs;\n'
+    '        if(pipeFrames==16447u && (pipeCopyNs-pipeCopyMark)/64u>kPipeSlowCopyNs) {\n'
     '            pipeOn=false;IOLog("[fb] pipe: a copy takes %llu us, as long as the direct path\'s frame; the pipeline is off for this boot\\n",\n'
     '                                (uint64_t)((pipeCopyNs-pipeCopyMark)/64000u));\n'
     '        }\n'

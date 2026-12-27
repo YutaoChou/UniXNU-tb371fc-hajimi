@@ -557,8 +557,8 @@ int main(int argc,char **argv) {
     halves.halfEvery=7;
     Scenario cancels={"family cancels every 200 shown frames"};
     cancels.cancelEvery=200;
-    Scenario longCopy{"copies 16-20 ms"};
-    longCopy.copyMinNs=16000000;longCopy.copyMaxNs=20000000;
+    Scenario longCopy{"copies 16-20 ms"};   // judged on copies 16384..16447, so this one runs past them
+    longCopy.copyMinNs=16000000;longCopy.copyMaxNs=20000000;longCopy.frames=16600;
     Scenario slowCompositor={"compositor 20 ms a frame"};
     slowCompositor.renderNs=20000000;
     Scenario slowCopy{"copies 6-8 ms"};
