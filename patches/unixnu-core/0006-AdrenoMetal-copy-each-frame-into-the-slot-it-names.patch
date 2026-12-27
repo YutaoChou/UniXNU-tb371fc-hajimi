@@ -4,11 +4,16 @@ Subject: AdrenoMetal: copy each offered frame into the slot it names (fb-pipe)
 The kernel's display pipeline (fb-pipe) hands the GPU client a scanout mapping that holds
 two frames and names the frame to copy into in bits 16..23 of the offered format. The
 presenter makes one Metal buffer per frame of the mapping and copies into the named one; with
-the firmware scanout (one frame, slot 0 in every offer) nothing changes. The readback check
-reads the frame that was written.
+the firmware scanout (one frame, slot 0 in every offer) nothing changes.
+
+The readback check now samples every frame (16 rows, 128 words each) instead of the top rows
+of the first four: with fb-pipe the swap completed at the offer, so the compositor may already
+be drawing its next frame into the surface while the copy reads it, and a sampled row that
+differs from the copied frame is a torn seam. mismatchRows (rows that differed, at most 16 a
+frame) against verified (frames sampled) says how often that happens.
 
 diff --git a/drivers/AdrenoMetal/GpuScanoutClient.h b/drivers/AdrenoMetal/GpuScanoutClient.h
-index abfd69b..287eb19 100644
+index abfd69b..e1fe0fa 100644
 --- a/drivers/AdrenoMetal/GpuScanoutClient.h
 +++ b/drivers/AdrenoMetal/GpuScanoutClient.h
 @@ -58,9 +58,12 @@ public:
@@ -42,22 +47,42 @@ index abfd69b..287eb19 100644
          }
          stats_->lastResult = (int)r;
 -        if (r == gpupresent::kOk && swap.format == NGP_BGRX8888 && stats_->verified < 4) verify(swap);
-+        if (r == gpupresent::kOk && format == NGP_BGRX8888 && stats_->verified < 4) verify(swap, slot);
++        if (r == gpupresent::kOk && format == NGP_BGRX8888) verify(swap, slot);
          note(0x6731);   // the GPU copy returned
          const uint64_t copiedUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
          NGPComplete done = {swap.sequence, r == gpupresent::kOk ? 0u : 0xe00002bcu /* kIOReturnError */, 0};
-@@ -112,9 +117,9 @@ public:
+@@ -110,16 +115,23 @@ public:
+         return true;
+     }
  private:
-     // Reads the scanout back with aligned 32-bit loads (the framebuffer is device memory; wider loads can fault) and compares the top rows with the
-     // surface the GPU copied. The lower part of the panel is skipped: the diagnostic renderer paints there. Evidence only; nothing is written.
+-    // Reads the scanout back with aligned 32-bit loads (the framebuffer is device memory; wider loads can fault) and compares the top rows with the
+-    // surface the GPU copied. The lower part of the panel is skipped: the diagnostic renderer paints there. Evidence only; nothing is written.
 -    void verify(const NGPSwap &swap) {
-+    void verify(const NGPSwap &swap, uint32_t slot) {
-         const uint32_t rows = swap.height < 400 ? swap.height : 400, words = swap.width;
+-        const uint32_t rows = swap.height < 400 ? swap.height : 400, words = swap.width;
 -        const volatile uint32_t *shown = (const volatile uint32_t *)scanout_.base;
++    // Reads a sample of the copied frame back with aligned 32-bit loads (the framebuffer is device memory; wider loads can
++    // fault) and compares it with the surface the GPU copied: 16 rows, 128 words each, every frame. With fb-pipe the frame's
++    // swap completed at the offer, so the compositor is free to draw its next frame into this surface while the copy reads
++    // it: a row that differs had been redrawn before the copy read it, which is a torn seam on the panel. Counted in
++    // mismatchRows (at most 16 a frame against verified frames); evidence only, nothing is written or retried. The readback
++    // starts the moment the copy returns, so the window it sees is the copy's own duration.
++    void verify(const NGPSwap &swap, uint32_t slot) {
++        const uint32_t words = swap.width < 128 ? swap.width : 128, first = (swap.width - words) / 2;
++        const uint32_t step = swap.height / 16 ? swap.height / 16 : 1;
 +        const volatile uint32_t *shown = (const volatile uint32_t *)((const char *)scanout_.base + (size_t)slot * scanout_.bytes);
          const volatile uint32_t *surface = (const volatile uint32_t *)(uintptr_t)swap.address;
-         for (uint32_t y = 0; y < rows; ++y) {
-             const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4), *b = surface + (size_t)y * (swap.stride / 4);
+-        for (uint32_t y = 0; y < rows; ++y) {
+-            const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4), *b = surface + (size_t)y * (swap.stride / 4);
++        for (uint32_t y = 0; y < swap.height; y += step) {
++            const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4) + first, *b = surface + (size_t)y * (swap.stride / 4) + first;
++            bool same = true;
+             for (uint32_t x = 0; x < words; ++x)
+-                if (a[x] != b[x]) {++stats_->mismatchRows; break;}
++                if (a[x] != b[x]) {same = false; break;}
++            if (!same) ++stats_->mismatchRows;
+         }
+         ++stats_->verified;
+     }
 diff --git a/drivers/AdrenoMetal/GpuScanoutPresenter.h b/drivers/AdrenoMetal/GpuScanoutPresenter.h
 index 8c64a98..0e7f0e9 100644
 --- a/drivers/AdrenoMetal/GpuScanoutPresenter.h
