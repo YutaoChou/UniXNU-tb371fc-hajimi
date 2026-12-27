@@ -80,6 +80,20 @@ workflows:
           python3 "$DEVICE/scripts/patch-gopframebuffer-vsyncrt.py" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
           grep -n "native_legacy_set_vsync_hz\|applyVsyncHz\|gVsyncTargetHz\|gVsyncDisplay" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" | cut -c1-150
 
+      - name: Add the frame pipeline over private scanout frames, and run its model check
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          # fb-pipe=1: the GPU client copies each frame into one of two private frames of the presenter's (the 0006 core
+          # patches) and the display engine scans those, so a swap completes at the take and the compositor renders the
+          # next frame while this one is copied and latched. Off without the argument; it turns itself off for the boot on
+          # a hung or failed client or a copy too slow to overlap. The model check runs the patched code through sixteen
+          # scenarios of the swap flow and fails the build on a broken invariant, like the package workflow's step.
+          python3 "$DEVICE/scripts/patch-gopframebuffer-pipeb.py" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
+          python3 "$DEVICE/scripts/check-gopframebuffer-pipeb.py" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
+          grep -n "native_legacy_pipe_memory\|offerPipe\|pipeLatched" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" | cut -c1-150
+
       - name: Clone pinned uefi-j716f and apply TB371FC 2944x1840 patch
         script: |
           set -euo pipefail

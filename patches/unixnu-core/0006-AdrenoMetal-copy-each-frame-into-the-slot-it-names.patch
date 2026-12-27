@@ -1,0 +1,116 @@
+From: Xpad <xpad@localhost>
+Subject: AdrenoMetal: copy each offered frame into the slot it names (fb-pipe)
+
+The kernel's display pipeline (fb-pipe) hands the GPU client a scanout mapping that holds
+two frames and names the frame to copy into in bits 16..23 of the offered format. The
+presenter makes one Metal buffer per frame of the mapping and copies into the named one; with
+the firmware scanout (one frame, slot 0 in every offer) nothing changes. The readback check
+reads the frame that was written.
+
+diff --git a/drivers/AdrenoMetal/GpuScanoutClient.h b/drivers/AdrenoMetal/GpuScanoutClient.h
+index abfd69b..287eb19 100644
+--- a/drivers/AdrenoMetal/GpuScanoutClient.h
++++ b/drivers/AdrenoMetal/GpuScanoutClient.h
+@@ -58,9 +58,12 @@ public:
+         // The mapping covers whole pages; the framebuffer allocation ends on a page boundary, the copy never writes past the last row.
+         gpupresent::Scanout scanout = {(void *)(uintptr_t)address, (size_t)((mode.bytes + page - 1) & ~(page - 1)), (size_t)mode.stride,
+                                        (uint32_t)mode.width, (uint32_t)mode.height};
++        // A mapping that holds two frames belongs to the display pipeline (the kernel's fb-pipe): every offered frame names the one it
++        // is copied into. The firmware scanout holds one.
++        const unsigned slots = length >= 2 * scanout.bytes ? 2 : 1;
+         note(0x6714);
+         scanout_ = scanout;
+-        presenter_ = new gpupresent::Presenter(device, scanout);
++        presenter_ = new gpupresent::Presenter(device, scanout, slots);
+         note(0x6715);
+         if (!presenter_->ready()) return fail(3, 0);
+         stats_->step = 4;
+@@ -90,8 +93,10 @@ public:
+         const uint64_t offeredUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
+         if (NBWaitInFlight) NBWaitInFlight(offeredUs);
+         const uint64_t began = mach_absolute_time();
++        // Bits 16..23 of the format name the frame's slot in the scanout mapping (0 for the firmware scanout); the low half is the format.
++        const uint32_t slot = swap.format >> 16, format = swap.format & 0xffffu;
+         const gpupresent::Result r = presenter_->present({(const void *)(uintptr_t)swap.address, (size_t)((swap.bytes + page - 1) & ~(page - 1)),
+-                                                          (size_t)swap.stride, swap.width, swap.height, swap.reserved, swap.format});
++                                                          (size_t)swap.stride, swap.width, swap.height, swap.reserved, format}, slot);
+         {
+             static mach_timebase_info_data_t base;
+             if (!base.denom) mach_timebase_info(&base);
+@@ -99,7 +104,7 @@ public:
+             stats_->totalMs += stats_->lastMs;
+         }
+         stats_->lastResult = (int)r;
+-        if (r == gpupresent::kOk && swap.format == NGP_BGRX8888 && stats_->verified < 4) verify(swap);
++        if (r == gpupresent::kOk && format == NGP_BGRX8888 && stats_->verified < 4) verify(swap, slot);
+         note(0x6731);   // the GPU copy returned
+         const uint64_t copiedUs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000;
+         NGPComplete done = {swap.sequence, r == gpupresent::kOk ? 0u : 0xe00002bcu /* kIOReturnError */, 0};
+@@ -112,9 +117,9 @@ public:
+ private:
+     // Reads the scanout back with aligned 32-bit loads (the framebuffer is device memory; wider loads can fault) and compares the top rows with the
+     // surface the GPU copied. The lower part of the panel is skipped: the diagnostic renderer paints there. Evidence only; nothing is written.
+-    void verify(const NGPSwap &swap) {
++    void verify(const NGPSwap &swap, uint32_t slot) {
+         const uint32_t rows = swap.height < 400 ? swap.height : 400, words = swap.width;
+-        const volatile uint32_t *shown = (const volatile uint32_t *)scanout_.base;
++        const volatile uint32_t *shown = (const volatile uint32_t *)((const char *)scanout_.base + (size_t)slot * scanout_.bytes);
+         const volatile uint32_t *surface = (const volatile uint32_t *)(uintptr_t)swap.address;
+         for (uint32_t y = 0; y < rows; ++y) {
+             const volatile uint32_t *a = shown + (size_t)y * (scanout_.stride / 4), *b = surface + (size_t)y * (swap.stride / 4);
+diff --git a/drivers/AdrenoMetal/GpuScanoutPresenter.h b/drivers/AdrenoMetal/GpuScanoutPresenter.h
+index 8c64a98..0e7f0e9 100644
+--- a/drivers/AdrenoMetal/GpuScanoutPresenter.h
++++ b/drivers/AdrenoMetal/GpuScanoutPresenter.h
+@@ -45,15 +45,28 @@ enum Result { kOk = 0, kBadFrame, kBadScanout, kNoResource, kGpuFailed };
+ 
+ class Presenter {
+ public:
+-    Presenter(id<MTLDevice> device, const Scanout &scanout) : device_(device), scanout_(scanout) {
++    // slots (1 or kTargets): the scanout mapping holds that many frames, frame i at i * scanout.bytes from the base, and the caller's
++    // slot number picks the one a frame is copied into. Fewer than asked for when a buffer could not be made (slots() says how many).
++    Presenter(id<MTLDevice> device, const Scanout &scanout, unsigned slots = 1) : device_(device), scanout_(scanout) {
+         queue_ = [device newCommandQueue];
+         if (!validScanout() || !queue_) return;
+-        target_ = [device newBufferWithBytesNoCopy:scanout.base length:scanout.bytes options:MTLResourceStorageModeShared deallocator:nil];
++        if (slots > kTargets) slots = kTargets;
++        for (unsigned i = 0; i < slots; ++i) {
++            targets_[i] = [device newBufferWithBytesNoCopy:(char *)scanout.base + (size_t)i * scanout.bytes length:scanout.bytes
++                                                options:MTLResourceStorageModeShared deallocator:nil];
++            if (!targets_[i]) break;
++            slots_ = i + 1;
++        }
+     }
+-    bool ready() const { return target_ != nil; }
++    bool ready() const { return targets_[0] != nil; }
++    unsigned slots() const { return slots_; }
+     // One frame: encodes the GPU copy, commits, waits for the GPU. Rows are copied as whole rows of width*4 bytes.
+-    Result present(const Frame &frame) {
++    Result present(const Frame &frame) { return present(frame, 0); }
++    // The same, into the caller's slot of the scanout mapping (the firmware scanout has the one slot, 0).
++    Result present(const Frame &frame, unsigned slot) {
+         if (!ready()) return kBadScanout;
++        if (slot >= slots_) return kBadFrame;
++        id<MTLBuffer> target_ = targets_[slot];
+         if (frame.format == NGP_RGBA16F_LINEAR || frame.format == NGP_RGBA16F_ENCODED) return convert(frame);
+         if (frame.format != NGP_BGRX8888) return kBadFrame;
+         const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 4;
+@@ -108,6 +121,7 @@ public:
+     }
+     // A half-float frame: one thread per pixel, 16 x 8 threads a group (the kernel skips threads past the edges).
+     Result convert(const Frame &frame) {
++        id<MTLBuffer> target_ = targets_[0];
+         const size_t page = (size_t)getpagesize(), row = (size_t)frame.width * 8;
+         if (!frame.base || ((uintptr_t)frame.base & (page - 1)) || !frame.bytes || (frame.bytes & (page - 1)) ||
+             frame.width != scanout_.width || frame.height != scanout_.height || frame.stride < row || (frame.stride & 3) ||
+@@ -186,7 +200,9 @@ private:
+     id<MTLDevice> device_;
+     Scanout scanout_;
+     id<MTLCommandQueue> queue_;
+-    id<MTLBuffer> target_;
++    static constexpr unsigned kTargets = 2;
++    id<MTLBuffer> targets_[kTargets] = {nil, nil};
++    unsigned slots_ = 0;
+     id<MTLComputePipelineState> convert_ = nil, opaque_ = nil;
+     bool convertFailed_ = false, opaqueFailed_ = false;
+     id<MTLBuffer> tables_[2] = {nil, nil};

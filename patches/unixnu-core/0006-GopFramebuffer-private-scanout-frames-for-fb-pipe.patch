@@ -1,0 +1,134 @@
+From: Xpad <xpad@localhost>
+Subject: GopFramebuffer: private scanout frames for the display pipeline (fb-pipe)
+
+With fb-pipe=1 and fb-gpu=1 the presenter no longer maps the firmware's scanout for the GPU
+client: it allocates two private frames of the scanout's size in one kernel buffer and hands
+that to the client (as the memory it maps, and as client memory type 1) and to the display
+driver (native_gop_pipe_memory / native_gop_pipe_slots, through the board's probe). The
+client copies each offered frame into the frame the offer names and the display driver points
+the display engine at the frame that is ready, so the swap can complete before its frame is on
+screen without anything redrawing what the engine scans. Without the argument every path is
+the original one.
+
+diff --git a/drivers/GopFramebuffer/NativeGOPPresenter.cpp b/drivers/GopFramebuffer/NativeGOPPresenter.cpp
+index 01629b3..8755dee 100644
+--- a/drivers/GopFramebuffer/NativeGOPPresenter.cpp
++++ b/drivers/GopFramebuffer/NativeGOPPresenter.cpp
+@@ -4,6 +4,7 @@
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOUserClient.h>
+ #include <IOKit/IODeviceMemory.h>
++#include <IOKit/IOBufferMemoryDescriptor.h>
+ #include <IOKit/IOLib.h>
+ #include <kern/task.h>
+ #include <kern/clock.h>
+@@ -34,6 +35,13 @@ class NativeGOPPresenter : public IOService {
+     OSDeclareDefaultStructors(NativeGOPPresenter)
+     friend class NativeGOPClient;
+     IOMemoryMap *mapping=nullptr;
++    // fb-pipe=1 with fb-gpu=1: two private frames of the scanout's size (page rounded) in one kernel buffer, in place of the
++    // firmware's scanout. The GPU client copies each offered frame into one of them and the display driver points the display
++    // engine at the frame that is ready, so what the engine scans is never written under it (NativeLegacyDisplay.cpp). The client
++    // gets the buffer as the memory it maps (two frames' length) and takes the frame's slot from bits 16..23 of the offered
++    // format; the display driver gets it through native_gop_pipe_memory. mapping stays null.
++    IOBufferMemoryDescriptor *pipeMemory=nullptr;
++    static constexpr unsigned kPipeSlots=2;
+     IOLock *gate=nullptr;
+     IOService *owner=nullptr;
+     NGPMode mode={};
+@@ -55,10 +63,15 @@ class NativeGOPPresenter : public IOService {
+     IOReturn waitSwap(task_t,uint64_t timeoutMs,NGPSwap *);
+     IOReturn completeSwap(uint64_t sequence,int status);
+     void abandonSwap();
++    IOMemoryDescriptor *scanoutMemory();
+ public:
+     void setMemorySource(IOService *source) {memorySource=source;}
+     static IOReturn handoffCall(uint32_t op,task_t task,const void *in,size_t inSize,void *out,size_t outSize);
+     static IOMemoryDescriptor *handoffMemory();
++    // fb-pipe: the private frames for the display driver (one retained descriptor; frame k starts at k * (length / 2)) and their
++    // count (2, or 0 without fb-pipe), for a presenter that has them; null and 0 otherwise.
++    static IOMemoryDescriptor *pipeFrames(NativeGOPPresenter *presenter);
++    static unsigned pipeFrameCount(NativeGOPPresenter *presenter);
+     bool offer(void *display,IOMemoryDescriptor *,uint64_t stride,uint32_t width,uint32_t height,uint32_t format);
+ private:
+     IOReturn transfer(task_t,const NGPPresent &,NGPTransfer *);
+@@ -100,13 +113,21 @@ bool NativeGOPPresenter::start(IOService *provider) {
+        video.v_rowBytes<video.v_width*4 || video.v_rowBytes>UINT64_MAX/video.v_height)return false;
+     // The hand-off presenter is attached away from the display subsystem's node (the original display code enumerates that node's children),
+     // so the framebuffer memory comes from the node it names instead of its provider.
+-    mapping=(memorySource?memorySource:provider)->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);
+-    if(!mapping || !mapping->getVirtualAddress() || mapping->getPhysicalAddress()!=video.v_baseAddr ||
+-       mapping->getLength()!=video.v_rowBytes*video.v_height)return false;
+-    gate=IOLockAlloc();if(!gate)return false;
+     {unsigned v=0;PE_parse_boot_argn("fb-gpu",&v,sizeof v);gpuMode=(v==1);}
+-    mode={NGP_VERSION,NGP_BGRX8888,video.v_width,video.v_height,video.v_rowBytes,mapping->getLength()};
+-    native_gop_physical=mapping->getPhysicalAddress();native_gop_virtual=mapping->getVirtualAddress();
++    unsigned pipe=0;PE_parse_boot_argn("fb-pipe",&pipe,sizeof(pipe));
++    const uint64_t frame=(video.v_rowBytes*video.v_height+4095)&~4095ull;
++    if(pipe==1 && gpuMode) {
++        pipeMemory=IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,kIODirectionInOut,vm_size_t(frame*kPipeSlots),4096);
++        if(!pipeMemory)return false;
++    } else {
++        mapping=(memorySource?memorySource:provider)->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);
++        if(!mapping || !mapping->getVirtualAddress() || mapping->getPhysicalAddress()!=video.v_baseAddr ||
++           mapping->getLength()!=video.v_rowBytes*video.v_height)return false;
++    }
++    gate=IOLockAlloc();if(!gate)return false;
++    mode={NGP_VERSION,NGP_BGRX8888,video.v_width,video.v_height,video.v_rowBytes,pipeMemory?frame:mapping->getLength()};
++    native_gop_physical=pipeMemory?0:mapping->getPhysicalAddress();
++    native_gop_virtual=pipeMemory?(uint64_t)pipeMemory->getBytesNoCopy():(uint64_t)mapping->getVirtualAddress();
+     online=true;native_gop_ready=1;if(gpuMode)gHandoff=this;registerService();return true;
+ }
+ void NativeGOPPresenter::stop(IOService *provider) {
+@@ -116,7 +137,7 @@ void NativeGOPPresenter::stop(IOService *provider) {
+     IOService::stop(provider);
+ }
+ void NativeGOPPresenter::free() {
+-    OSSafeReleaseNULL(mapping);if(gate){IOLockFree(gate);gate=nullptr;}IOService::free();
++    OSSafeReleaseNULL(mapping);OSSafeReleaseNULL(pipeMemory);if(gate){IOLockFree(gate);gate=nullptr;}IOService::free();
+ }
+ IOReturn NativeGOPPresenter::transfer(task_t task,const NGPPresent &q,NGPTransfer *result) {
+     if(gpuMode)return kIOReturnUnsupported;   // in GPU mode no CPU copy exists, not even on request
+@@ -283,8 +304,8 @@ IOReturn NativeGOPPresenter::handoffCall(uint32_t op,task_t task,const void *in,
+ // The scanout as a writable, retained descriptor (GPU mode only); the caller maps it into its task.
+ IOMemoryDescriptor *NativeGOPPresenter::handoffMemory() {
+     NativeGOPPresenter *p=gHandoff;
+-    if(!p || !p->gpuMode || !p->online || !p->mapping)return nullptr;
+-    IOMemoryDescriptor *memory=p->mapping->getMemoryDescriptor();
++    if(!p || !p->gpuMode || !p->online)return nullptr;
++    IOMemoryDescriptor *memory=p->scanoutMemory();
+     if(memory)memory->retain();
+     return memory;
+ }
+@@ -292,6 +313,23 @@ extern "C" IOReturn native_gop_handoff_call(uint32_t op,task_t task,const void *
+     return NativeGOPPresenter::handoffCall(op,task,in,inSize,out,outSize);
+ }
+ extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void) {return NativeGOPPresenter::handoffMemory();}
++// The memory the GPU client maps and writes: the private frames with fb-pipe, the firmware's scanout otherwise.
++IOMemoryDescriptor *NativeGOPPresenter::scanoutMemory() {
++    if(pipeMemory)return pipeMemory;
++    return mapping?mapping->getMemoryDescriptor():nullptr;
++}
++IOMemoryDescriptor *NativeGOPPresenter::pipeFrames(NativeGOPPresenter *p) {
++    return p && p->pipeMemory?static_cast<IOMemoryDescriptor *>(p->pipeMemory->retain()):nullptr;
++}
++unsigned NativeGOPPresenter::pipeFrameCount(NativeGOPPresenter *p) {return p && p->pipeMemory?kPipeSlots:0;}
++// fb-pipe, for the board probe (native_legacy_pipe_memory / native_legacy_pipe_slots): the private frames, one retained
++// descriptor the caller releases, and their count.
++extern "C" IOMemoryDescriptor *native_gop_pipe_memory(IOService *presenter) {
++    return NativeGOPPresenter::pipeFrames(OSDynamicCast(NativeGOPPresenter,presenter));
++}
++extern "C" unsigned native_gop_pipe_slots(IOService *presenter) {
++    return NativeGOPPresenter::pipeFrameCount(OSDynamicCast(NativeGOPPresenter,presenter));
++}
+ IOReturn NativeGOPPresenter::newUserClient(task_t task,void *security,UInt32 type,OSDictionary *properties,IOUserClient **out) {
+     if(!out || type)return kIOReturnBadArgument;
+     *out=nullptr;NativeGOPClient *client=new NativeGOPClient;if(!client)return kIOReturnNoMemory;
+@@ -357,6 +395,6 @@ IOReturn NativeGOPClient::clientMemoryForType(UInt32 type,IOOptionBits *options,
+     *memory=nullptr;if(!opened || !controller || !controller->online)return kIOReturnNotReady;
+     // Type 1: the scanout itself, writable, for the GPU to write; only in GPU mode, where no CPU copy exists.
+     if(type==NGP_MEMORY_SCANOUT_RW && !controller->gpuMode)return kIOReturnUnsupported;
+-    *memory=controller->mapping->getMemoryDescriptor();if(!*memory)return kIOReturnNoMemory;
++    *memory=controller->scanoutMemory();if(!*memory)return kIOReturnNoMemory;
+     (*memory)->retain();if(type!=NGP_MEMORY_SCANOUT_RW)*options|=kIOMapReadOnly;return kIOReturnSuccess;
+ }

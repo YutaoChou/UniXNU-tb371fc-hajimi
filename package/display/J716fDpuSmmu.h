@@ -61,13 +61,14 @@ extern "C" {
 #define J716F_DPU_BOOT_IOVA             0x9C000000u
 #define J716F_DPU_BOOT_STRIDE           0x2800u
 
-/* Display SMMU Stage-1 4 KiB window layout (matches NativeLegacyDisplay direct scanout). */
+/* Display SMMU Stage-1 4 KiB window layout (matches NativeLegacyDisplay direct scanout).
+ * Slots 0..3 are direct scanout's; 4..5 hold the fb-pipe frame pipeline's two private frames. */
 #define J716F_DPU_WINDOW                0x10000000u
-#define J716F_DPU_SLOTS                 4u
+#define J716F_DPU_SLOTS                 6u
 #define J716F_DPU_SLOT_BYTES            (32u << 20)
 #define J716F_DPU_SLOT_TABLES           (J716F_DPU_SLOT_BYTES >> 21) /* 16 L3 pages per 32 MiB slot */
 #define J716F_DPU_SLOT_MAX_PAGES        (J716F_DPU_SLOT_BYTES >> 12) /* 8192 pages per slot */
-#define J716F_DPU_TOTAL_TABLE_PAGES     (2u + J716F_DPU_SLOTS * J716F_DPU_SLOT_TABLES) /* 66 pages = 264 KiB */
+#define J716F_DPU_TOTAL_TABLE_PAGES     (2u + J716F_DPU_SLOTS * J716F_DPU_SLOT_TABLES) /* 98 pages = 392 KiB */
 #define J716F_DPU_CB_FAULTS             0xC00001FEu
 
 /* Normal non-cacheable (MAIR attr0=0x44), AF=1, AP[1]=1 (EL0/EL1 RW). */
@@ -311,11 +312,11 @@ static inline void j716f_dpu_smmu_inspect(const J716fDpuRegIo *smmu_io, J716fDpu
     }
 }
 
-/* Build the 66-page (264 KiB) Stage-1 table for Display SMMU:
+/* Build the 98-page (392 KiB) Stage-1 table for Display SMMU:
  *   - Self-linked L0[0]/L1[0] so both 3-level (L1->L2->L3) and 4-level (L0->L1->L2->L3) walks work.
  *   - 1 GiB identity blocks at [2] (0x80000000..0xBFFFFFFF, covering boot GOP 0x9C000000)
  *     and [3] (0xC0000000..0xFFFFFFFF).
- *   - 64 L3 tables (4 slots * 16 * 2 MiB = 128 MiB) at [128..191] covering 0x10000000..0x17FFFFFF. */
+ *   - 96 L3 tables (6 slots * 16 * 2 MiB = 192 MiB) at [128..223] covering 0x10000000..0x27FFFFFF. */
 static inline bool j716f_dpu_build_stage1_tables(uint64_t *tables, uint64_t tables_pa) {
     if (!tables || !tables_pa || (tables_pa & 0xFFFULL) != 0ULL) return false;
     memset(tables, 0, J716F_DPU_TOTAL_TABLE_PAGES * 4096u);

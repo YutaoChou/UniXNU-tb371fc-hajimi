@@ -270,16 +270,16 @@ jobs:
           print('PASS: Patched NativeBridgeMetalFrontend.mm for iOS 17 XR10->RGBA16Float, EXC_GUARD, pipelineLibrary SPI, and full refusal telemetry')
 
           # xpad: the device repo's AdrenoMetal patches on top of the iOS 17 adaptations above. Checked out from the
-          # workflow's own repository so the addon build and the package build stay on the same plugin source.
+          # workflow's own repository and branch, so the addon build and the package build stay on the same plugin source.
           import os
           import subprocess
           device_repo = Path(os.environ.get('XPAD_DEVICE_REPO', '/tmp/xpad-device'))
           if not device_repo.exists():
               subprocess.run(['git', 'clone', '--quiet', '--depth', '1',
                               os.environ.get('XPAD_DEVICE_URL', 'https://github.com/YutaoChou/UniXNU-tb371fc-hajimi.git'),
-                              '-b', os.environ.get('XPAD_DEVICE_BRANCH', 'xpad/addon-pipeperf'), str(device_repo)], check=True)
+                              '-b', os.environ.get('XPAD_DEVICE_BRANCH', os.environ.get('GITHUB_REF_NAME', 'main')), str(device_repo)], check=True)
           applied = []
-          for patch in sorted(Path(device_repo, 'patches', 'unixnu-core').glob('0005-*.patch')):
+          for patch in sorted(Path(device_repo, 'patches', 'unixnu-core').glob('000[5-9]-AdrenoMetal-*.patch')):
               # The device patches are core-root relative (a/drivers/AdrenoMetal/...): strip three components so they
               # apply inside the submodule checkout.
               subprocess.run(['git', '-C', 'drivers/AdrenoMetal', 'apply', '--check', '-p3', str(patch)], check=True)

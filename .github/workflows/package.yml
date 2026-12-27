@@ -110,6 +110,19 @@ jobs:
           python3 device/scripts/patch-gopframebuffer-vsyncrt.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
           grep -n "native_legacy_set_vsync_hz\|applyVsyncHz\|gVsyncTargetHz\|gVsyncDisplay" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-150
 
+      - name: Add the frame pipeline over private scanout frames
+        if: ${{ !inputs.check_only }}
+        run: |
+          # fb-pipe=1: the GPU client copies each frame into one of two private frames of the presenter's (the 0006 core
+          # patches) and the display engine scans those, so a swap completes at the take and the compositor renders the
+          # next frame while this one is copied and latched. Off without the argument; it turns itself off for the boot on
+          # a hung or failed client or a copy too slow to overlap. The model check runs the patched code through sixteen
+          # scenarios of the swap flow and fails the build on a broken invariant (a copy into a scanned frame, a closed
+          # gate with nothing in flight, a frame that never completes).
+          python3 device/scripts/patch-gopframebuffer-pipeb.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+          python3 device/scripts/check-gopframebuffer-pipeb.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+          grep -n "native_legacy_pipe_memory\|offerPipe\|pipeLatched" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-150
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Denis0x00/uefi-j716f
