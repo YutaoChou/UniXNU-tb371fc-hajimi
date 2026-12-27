@@ -142,7 +142,7 @@ static void fail(const char *why) {
 
 // ---- stand-ins with the real call shapes
 static const uint64_t kFrameBytes=11776ull*1840;
-struct OSObject {int refs=1;void release(){if(!--refs)delete this;}OSObject *retain(){++refs;return this;}};
+struct OSObject {int refs=1;void release(){if(!--refs)delete this;}void retain(){++refs;}};   // libkern OSObject.h: both return void
 struct IOMemoryMap : OSObject {uint64_t getPhysicalAddress()const{return 0x9c000000ull;}void *getVirtualAddress()const{return (void *)0x9c000000ull;}unsigned getLength()const{return unsigned(kFrameBytes);}};
 struct IOMemoryDescriptor : OSObject {
     explicit IOMemoryDescriptor(uint64_t frames):frames(frames){}

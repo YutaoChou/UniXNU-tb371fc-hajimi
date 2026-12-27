@@ -11,7 +11,7 @@ screen without anything redrawing what the engine scans. Without the argument ev
 the original one.
 
 diff --git a/drivers/GopFramebuffer/NativeGOPPresenter.cpp b/drivers/GopFramebuffer/NativeGOPPresenter.cpp
-index 01629b3..8755dee 100644
+index 01629b3..117166c 100644
 --- a/drivers/GopFramebuffer/NativeGOPPresenter.cpp
 +++ b/drivers/GopFramebuffer/NativeGOPPresenter.cpp
 @@ -4,6 +4,7 @@
@@ -100,7 +100,7 @@ index 01629b3..8755dee 100644
      if(memory)memory->retain();
      return memory;
  }
-@@ -292,6 +313,23 @@ extern "C" IOReturn native_gop_handoff_call(uint32_t op,task_t task,const void *
+@@ -292,6 +313,25 @@ extern "C" IOReturn native_gop_handoff_call(uint32_t op,task_t task,const void *
      return NativeGOPPresenter::handoffCall(op,task,in,inSize,out,outSize);
  }
  extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void) {return NativeGOPPresenter::handoffMemory();}
@@ -110,7 +110,9 @@ index 01629b3..8755dee 100644
 +    return mapping?mapping->getMemoryDescriptor():nullptr;
 +}
 +IOMemoryDescriptor *NativeGOPPresenter::pipeFrames(NativeGOPPresenter *p) {
-+    return p && p->pipeMemory?static_cast<IOMemoryDescriptor *>(p->pipeMemory->retain()):nullptr;
++    if(!p || !p->pipeMemory)return nullptr;
++    p->pipeMemory->retain();
++    return p->pipeMemory;
 +}
 +unsigned NativeGOPPresenter::pipeFrameCount(NativeGOPPresenter *p) {return p && p->pipeMemory?kPipeSlots:0;}
 +// fb-pipe, for the board probe (native_legacy_pipe_memory / native_legacy_pipe_slots): the private frames, one retained
@@ -124,7 +126,7 @@ index 01629b3..8755dee 100644
  IOReturn NativeGOPPresenter::newUserClient(task_t task,void *security,UInt32 type,OSDictionary *properties,IOUserClient **out) {
      if(!out || type)return kIOReturnBadArgument;
      *out=nullptr;NativeGOPClient *client=new NativeGOPClient;if(!client)return kIOReturnNoMemory;
-@@ -357,6 +395,6 @@ IOReturn NativeGOPClient::clientMemoryForType(UInt32 type,IOOptionBits *options,
+@@ -357,6 +397,6 @@ IOReturn NativeGOPClient::clientMemoryForType(UInt32 type,IOOptionBits *options,
      *memory=nullptr;if(!opened || !controller || !controller->online)return kIOReturnNotReady;
      // Type 1: the scanout itself, writable, for the GPU to write; only in GPU mode, where no CPU copy exists.
      if(type==NGP_MEMORY_SCANOUT_RW && !controller->gpuMode)return kIOReturnUnsupported;
