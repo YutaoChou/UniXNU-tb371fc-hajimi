@@ -227,12 +227,15 @@ workflows:
             exit 0
           fi
           echo "package.sh exited $rc"
-          echo "--- diagnostics (first 30 matches)"
-          grep -n -E -m 30 'error:|undefined reference|URLError|timed out|Traceback|No such file|does not|failed' "$WS/package.log" | cut -c1-220 || true
-          for a in $(grep -o -E '/[^ ]*archive-[0-9]+-[^ ]*\.log' "$WS/package.log" | sort -u | tail -2); do
+          # The stage logs name the real error at their end; a grep for "error" misses what this toolchain prints in other
+          # words (ld's "Undefined symbols", the ABI auditor's require() messages), so the ends of the logs are shown as they are,
+          # the package log last because only the tail of this step's log can be fetched.
+          for a in $(grep -o -E '/[^ ]*archive-[0-9]+-[^ ]*\.log' "$WS/package.log" | sort -u | tail -1); do
             echo "--- tail of $a"
-            tail -n 35 "$a" | cut -c1-220 || true
+            tail -n 22 "$a" | cut -c1-200 || true
           done
+          echo "--- last 32 lines of package.log"
+          tail -n 32 "$WS/package.log" | cut -c1-200
           exit "$rc"
 
       - name: Collect images
