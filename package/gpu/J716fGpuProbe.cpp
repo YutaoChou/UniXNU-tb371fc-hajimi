@@ -96,8 +96,6 @@ extern volatile uint32_t native_adreno_owned_coherent __attribute__((weak));
 extern volatile uint32_t native_adreno_walk_coherent[3] __attribute__((weak));
 extern volatile uint32_t native_adreno_coherent_skips[4] __attribute__((weak));
 extern IOReturn native_adreno_pool_add(uint64_t physical, uint64_t bytes) __attribute__((weak));
-extern uint32_t ml_outside_memory_pages __attribute__((weak));
-extern uint32_t ml_outside_memory_refused __attribute__((weak));
 extern volatile uint32_t native_adreno_pool_state[12] __attribute__((weak));
 extern volatile uint32_t native_adreno_pool_fallbacks[8] __attribute__((weak));
 extern volatile uint32_t native_adreno_fence_wait[8] __attribute__((weak));
@@ -1648,16 +1646,13 @@ void runMode10And11Kmd() {
      * as dedicated Write-Combined GPU VRAM pool (864 MiB total: 512 MiB @ 0xD0000000 + 352 MiB @ 0x1E0000000,
      * leaving top 32 MiB 0x1F6000000..0x1F8000000 untouched for UEFI runtime data / EmuVariableNv).
      * TB371FC: the runs are the board-verified fixed windows (hajimi 5da45a1) instead of the
-     * /chosen/darwinboot-memory-outside walk; skipped when XNU already adopted outside DRAM into VM
-     * (ml_outside_memory_pages > 0, boot-arg memory-outside) or when gpu-pool=0.
+     * /chosen/darwinboot-memory-outside walk, unless gpu-pool=0. Upstream's "XNU already adopted
+     * outside DRAM" guard is not here: it reads ml_outside_memory_pages, which only its own kernel
+     * patch defines, and an undefined weak reference fails the kernel link.
      * Pool BOs map via NativeAdrenoPoolView with explicit kIOMapWriteCombineCache, bypassing the
      * xnu-10063 pageable-descriptor WC cache-mode trap and eliminating per-submit CPU dc cvac/civac. */
     bool poolActive = false;
-    const uint32_t adoptedOutsidePages = &ml_outside_memory_pages ? ml_outside_memory_pages : 0u;
-    if (adoptedOutsidePages > 0u) {
-        IOLog("[J716F gpu] pool skipped: XNU adopted %u outside pages (%u MiB) into VM\n",
-              adoptedOutsidePages, adoptedOutsidePages >> 8);
-    } else if (native_adreno_pool_add) {
+    if (native_adreno_pool_add) {
         unsigned poolMode = 2u;
         PE_parse_boot_argn("gpu-pool", &poolMode, sizeof(poolMode));
         if (poolMode != 0u) {

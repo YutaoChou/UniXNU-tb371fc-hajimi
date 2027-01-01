@@ -781,10 +781,11 @@ procedure = [
   "Host tests on the Mac: J716fGpuDcvsTest.c, J716fButtonsCoreTest.c (arm64, ASan+UBSan) and J716fA650GmuTest.c (x86_64 host mirror with kits/AdrenoFirmware) pass.",
 ]
 findings = [
-  "Taken: J716fGpuDcvsCore.h (+test), A650GmuSetFreq() in J716fA650Gmu.c/.h (+test), the DCVS thread and outside-memory pool guard in J716fGpuProbe.cpp, and the J716F buttons power-hold with the TB371FC j716f_buttons_inject_mask() kept.",
+  "Taken: J716fGpuDcvsCore.h (+test), A650GmuSetFreq() in J716fA650Gmu.c/.h (+test), the DCVS thread in J716fGpuProbe.cpp, and the J716F buttons power-hold with the TB371FC j716f_buttons_inject_mask() kept.",
   "Not taken, kept in the tree but not compiled: platform sleep (needs the ArmCpu PR #7 core hook), native USB gadget with its Type-C/OTG battery code (native_usb_* symbols only exist in that stack), the SLPI sensor stack and its NativeHidInput refactor, the R41 UFS transport rewrite (boot-critical path, tied to the staged-apps union), nudgePreemptYield() in J716fA650Ring.cpp (the pinned core has no such ring ABI), and the six new patches/xnu/*.patch (not in series).",
   "patches/unixnu-core/0001-devicetree-emit-aapl-phandle.patch and 0002-bootimg-support-header-version-2.patch stay: upstream dropped them because UniXNU main merged the changes, but the pinned core 07f0916 has neither.",
   "Upstream's default tuning boot-args (validation_disables=0x11040, kt_fixed_zones=120, use_contiguous_hint=0, vsync=90) were not adopted: the first two only matter under SCHED_HYGIENE_DEBUG builds or have no recorded rationale, use_contiguous_hint pairs with upstream's pmap patch, and this panel has no 90 Hz mode.",
+  "Dropped after the first build: upstream's outside-memory pool guard reads ml_outside_memory_pages, which only its own kernel patch (j716f-window-outside-memory-adoption) defines; an undefined weak reference fails the kernel bootstrap link (Codemagic build 23). A weak reference taken from upstream needs a definition in this kernel or board archive.",
   "Upstream's display path (DPU direct scanout) is unchanged since the content base, so the TB371FC display driver already matches it; what the 90 Hz claim adds is the J716F panel itself (native 90 Hz OLED, 2560x1600).",
 ]
 completion = [
@@ -800,7 +801,7 @@ next_action = [
 [[area.evidence]]
 kind = "source"
 reference = "package/gpu/J716fGpuProbe.cpp"
-result = "DCVS thread (opt-in) and outside-memory guard merged over the TB371FC fixed VRAM pool runs"
+result = "DCVS thread (opt-in) merged; the TB371FC fixed VRAM pool runs are unchanged"
 [[area.evidence]]
 kind = "source"
 reference = "package/input/J716fButtons.c"
