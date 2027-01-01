@@ -49,7 +49,7 @@ KERNEL_ARGS = [
     "offline-legacy-cpu-present=1", "offline-legacy-phase=4", "offline-key-events=1", "aks=1",
     "offline-hid-input=1", "offline-hid-home=1", "touch-hid=1", "j716f-buttons=1", "fb-gpu=1",
     "tb371fc-touch=1", "j716f-gpu-bw=1", "j716f-battery=3", "aks-sls=3", "dpu-scanout=2",
-    "ngpu-debug=draw-stats", "no-lc=1", "tb371-adsp=2", "tb371-audio-hal=1", "tb371-audio=2",
+    "no-lc=1", "tb371-adsp=2", "tb371-audio-hal=1", "tb371-audio=2",
     "tb371-wifi-svc=1", "tb371-wifi=6",
 ]
 OUT_REL = Path("out/j716f/ipados-17.7.11-21H461/j716f")
