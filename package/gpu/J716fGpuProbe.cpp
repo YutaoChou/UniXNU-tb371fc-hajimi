@@ -93,6 +93,7 @@ extern volatile uint32_t native_adreno_cp_check[6] __attribute__((weak));
 extern volatile uint32_t native_adreno_io_coherent __attribute__((weak));
 extern volatile uint32_t native_adreno_wc_enabled __attribute__((weak));
 extern volatile uint32_t native_adreno_owned_coherent __attribute__((weak));
+extern volatile uint32_t native_adreno_import_rw_coherent __attribute__((weak));
 extern volatile uint32_t native_adreno_walk_coherent[3] __attribute__((weak));
 extern volatile uint32_t native_adreno_coherent_skips[4] __attribute__((weak));
 extern IOReturn native_adreno_pool_add(uint64_t physical, uint64_t bytes) __attribute__((weak));
@@ -1637,9 +1638,15 @@ void runMode10And11Kmd() {
 
     if (&native_adreno_io_coherent) native_adreno_io_coherent = 0u;
     if (&native_adreno_owned_coherent) native_adreno_owned_coherent = 0u;
+    if (&native_adreno_import_rw_coherent) native_adreno_import_rw_coherent = 0u;
     runIoCoherenceProbe(vm);
     if (&native_adreno_io_coherent && native_adreno_io_coherent) {
         gA650DeviceInfo.flags |= NativeAdrenoDeviceCachedCoherent;
+        if (&native_adreno_import_rw_coherent) {
+            unsigned rwCoh = 0u;
+            PE_parse_boot_argn("gpu-import-rw-coherent", &rwCoh, sizeof(rwCoh));
+            native_adreno_import_rw_coherent = rwCoh ? 1u : 0u;
+        }
     }
 
     /* Register unused TB-J716F UEFI DRAM outside XNU's 3.5 GiB window (0xFFE00000..0x1DFE00000)
@@ -2065,10 +2072,11 @@ extern "C" void j716f_gpu_snapshot(char *out, size_t cap) {
     }
     if (gCoherenceRow[0] && n > 0 && static_cast<size_t>(n) < cap) {
         n += snprintf(out + n, cap - static_cast<size_t>(n),
-                      "[usb] GPU[COH]: %s | %s | coh=%u owned=%u skips=%u/%u/%u/%u\r\n",
+                      "[usb] GPU[COH]: %s | %s | coh=%u owned=%u rw=%u skips=%u/%u/%u/%u\r\n",
                       gCoherenceRow, gWalkRow[0] ? gWalkRow : "-",
                       &native_adreno_io_coherent ? native_adreno_io_coherent : 0u,
                       &native_adreno_owned_coherent ? native_adreno_owned_coherent : 0u,
+                      &native_adreno_import_rw_coherent ? native_adreno_import_rw_coherent : 0u,
                       &native_adreno_coherent_skips ? native_adreno_coherent_skips[0] : 0u,
                       &native_adreno_coherent_skips ? native_adreno_coherent_skips[1] : 0u,
                       &native_adreno_coherent_skips ? native_adreno_coherent_skips[2] : 0u,

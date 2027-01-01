@@ -5,6 +5,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/thread.h>
+#include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "Tb371fcTouchBoard.h"
 #include "Tb371fcTouchReport.h"
@@ -157,6 +158,15 @@ bool sameFrame(const Tb371fcTouchFrame &a, const Tb371fcTouchFrame &b) {
             a.contacts[i].y != b.contacts[i].y) {
             return false;
         }
+    }
+    return true;
+}
+
+// Same contact set (count and finger ids): only positions may differ.
+bool sameContacts(const Tb371fcTouchFrame &a, const Tb371fcTouchFrame &b) {
+    if (a.count != b.count) return false;
+    for (unsigned i = 0; i < a.count; ++i) {
+        if (a.contacts[i].id != b.contacts[i].id) return false;
     }
     return true;
 }
@@ -346,6 +356,13 @@ void run(void *, wait_result_t) {
     unsigned idle = 0, watchdog = 0, errors = 0, published = 0, ticks = 0;
     unsigned badLogged = 0, goodLogged = 0;
     Tb371fcTouchFrame lastFrame = {};
+    Tb371fcTouchFrame pendingFrame = {};
+    bool hasPending = false;
+    uint64_t lastPublishAbs = 0, publishInterval = 0;
+    // Paired with <mach/mach_time.h> below: cap movement reports at 120 Hz like the panel, while
+    // contact down/up/id changes go out immediately. The 1 ms SPI poll still runs so a lift is
+    // never delayed; moving frames between two 120 Hz ticks collapse to the newest position.
+    nanoseconds_to_absolutetime(8333333ull, &publishInterval);
     uint8_t report[TB371FC_TOUCH_REPORT_BYTES] = {};
     for (;;) {
         // Poll every 1 ms while a contact is down so finger-lift and swipe velocity
@@ -361,6 +378,7 @@ void run(void *, wait_result_t) {
         if (rc) {
             Tb371fcTouchFrame empty = {};
             if (published) { publishFrame(empty); published = 0; lastFrame = empty; }
+            hasPending = false;
             if (++errors >= 3) { stage(9, rc); return; }
             continue;
         }
@@ -370,6 +388,7 @@ void run(void *, wait_result_t) {
             tb371fc_touch_recoveries = tb371fc_touch_recoveries + 1;
             Tb371fcTouchFrame empty = {};
             if (published) { publishFrame(empty); published = 0; lastFrame = empty; }
+            hasPending = false;
             if (recovery == 2 && ++watchdog >= 10) { watchdog = 0; if (!download(*s)) return; }
             continue;
         }
@@ -407,16 +426,27 @@ void run(void *, wait_result_t) {
                   frame.contacts[0].x, frame.contacts[0].y, hx, hy,
                   report[1], report[2], report[3], report[4], report[5], report[6]);
         }
+        const uint64_t nowAbs = mach_absolute_time();
+        const auto flushFrame = [&](const Tb371fcTouchFrame &f) {
+            publishFrame(f);
+            published = f.count;
+            lastFrame = f;
+            lastPublishAbs = nowAbs;
+            hasPending = false;
+        };
         if (frame.count == 0u) {
-            if (published) {
-                publishFrame(frame);
-                published = 0;
-                lastFrame = frame;
+            if (published || hasPending) {
+                flushFrame(frame);
             }
-        } else if (!published || edge || !sameFrame(frame, lastFrame)) {
-            publishFrame(frame);
-            published = frame.count;
-            lastFrame = frame;
+        } else if (!published || !sameContacts(frame, lastFrame)) {
+            // Contact down / lift / finger id change: deliver immediately.
+            flushFrame(frame);
+        } else if (!sameFrame(frame, lastFrame)) {
+            pendingFrame = frame;
+            hasPending = true;
+            if (nowAbs - lastPublishAbs >= publishInterval) flushFrame(pendingFrame);
+        } else {
+            hasPending = false;
         }
     }
 }

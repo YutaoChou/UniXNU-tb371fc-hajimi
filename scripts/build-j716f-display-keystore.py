@@ -1267,15 +1267,37 @@ def main() -> None:
         encoding='utf-8',
     )
 
+    staged_dir = OUT / 'staged'
+    staged_dir.mkdir(parents=True, exist_ok=True)
     for kmd_src, kmd_obj in zip(adreno740_kmd_srcs, adreno740_kmd_objs):
         extra = gpu_kmd_inc + ['-Wno-overloaded-virtual']
+        compile_src = kmd_src
         if kmd_src.name == 'NativeAdrenoUserClient.cpp':
             extra = extra + ['-include', str(xnu17_gpu_compat)]
+            # A650 RW-import hardware IO coherence (upstream J716F Phase 4c): writable
+            # imported IOSurface mappings can skip submit/completion CPU cache maintenance
+            # once the gpu-coherent probe proved the GPU's caches coherent with the CPU's.
+            uc_text = kmd_src.read_text(encoding='utf-8')
+            uc_anchor_decl = 'extern "C" {volatile uint32_t native_adreno_wc_enabled=1,native_adreno_owned_coherent=0;extern volatile uint32_t native_adreno_io_coherent;}'
+            uc_anchor_coh = 'const bool coherent=(entry->memory.imported() && native_adreno_io_coherent && !(permissions&2u)) || (!entry->memory.imported() && ownedCoherent());'
+            require(uc_anchor_decl in uc_text, 'NativeAdrenoUserClient decl anchor missing')
+            require(uc_anchor_coh in uc_text, 'NativeAdrenoUserClient coherent anchor missing')
+            uc_text = uc_text.replace(
+                uc_anchor_decl,
+                uc_anchor_decl + '\nextern "C" {volatile uint32_t native_adreno_import_rw_coherent=0;}',
+                1,
+            ).replace(
+                uc_anchor_coh,
+                'const bool coherent=(entry->memory.imported() && native_adreno_io_coherent && (!(permissions&2u) || native_adreno_import_rw_coherent)) || (!entry->memory.imported() && ownedCoherent());',
+                1,
+            )
+            compile_src = staged_dir / 'NativeAdrenoUserClient.cpp'
+            compile_src.write_text(uc_text, encoding='utf-8')
         elif kmd_src.name == 'NativeAdrenoCpu.cpp':
             extra = extra + ['-include', str(xnu17_cpu_pool_compat)]
         compile_cxx_from_record(
             record,
-            kmd_src,
+            compile_src,
             kmd_obj,
             extra,
             allow_warnings=True,
