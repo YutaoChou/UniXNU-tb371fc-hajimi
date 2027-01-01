@@ -103,6 +103,53 @@ def check_declaration_order(relative: str) -> list[str]:
     return problems
 
 
+def check_namespace_scope(relative: str) -> list[str]:
+    """Report calls from inside an anonymous namespace to functions defined after it closes.
+
+    Build 6b37aef1 (2027-01-01) linked out with `(anonymous namespace)::loadLetterbox()`
+    undefined: the forward declaration sat inside `namespace { ... }`, the definition at
+    global scope below `}  // namespace`, so two different functions existed. Text is enough
+    to catch that shape for every board file that has an anonymous namespace.
+    """
+    source = ROOT / relative
+    if not source.is_file():
+        return []
+    lines = source.read_text().splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r"^namespace\s*\{\s*$", line)), None)
+    if start is None:
+        return []
+    end = next((i for i in range(start, len(lines)) if re.match(r"^\}\s*//\s*namespace", lines[i])), None)
+    if end is None:
+        return []  # closed by a bare `}` (no comment to anchor on): nothing to compare against
+    extern_c = False
+    global_defs: dict[str, int] = {}
+    for i in range(end + 1, len(lines)):
+        line = lines[i]
+        if 'extern "C" {' in line:
+            extern_c = True
+        elif extern_c and line.startswith("}"):
+            extern_c = False
+        if extern_c or 'extern "C"' in line:
+            continue
+        match = re.match(r"^(?:static\s+|inline\s+)?(?:constexpr\s+)?[\w:<>,\s\*&]+?\b(\w+)\s*\([^;]*\)\s*\{?\s*$", line)
+        if match and not line.startswith((" ", "\t", "//", "#", "}", "{")):
+            global_defs.setdefault(match.group(1), i + 1)
+    problems: list[str] = []
+    for number in range(start, end):
+        line = lines[number]
+        if line.lstrip().startswith("//"):
+            continue
+        for name, at in global_defs.items():
+            if re.search(rf"(?<![\w:>]){re.escape(name)}\s*\(", line) and not re.search(
+                rf"\b(void|bool|int|uint\w*|unsigned|auto)\s+{re.escape(name)}\s*\(", line
+            ):
+                problems.append(
+                    f"{relative}:{number + 1}: {name}() is called inside the anonymous namespace but defined "
+                    f"at global scope on line {at} (the namespace's own declaration is a different symbol)"
+                )
+    return problems
+
+
 def main() -> int:
     if not Path(CLANG).exists():
         print("SKIP (no clang++)")
@@ -118,6 +165,14 @@ def main() -> int:
         problems.extend(found)
         if not found:
             print(f"OK {relative} (declaration order)")
+    scoped = 0
+    for source in sorted((ROOT / "package").rglob("*.cpp")):
+        relative = str(source.relative_to(ROOT))
+        found = check_namespace_scope(relative) + (check_declaration_order(relative) if relative not in TEXT_CHECKED else [])
+        problems.extend(found)
+        scoped += 1
+        if not found:
+            print(f"OK {relative} (scope)")
     for problem in problems:
         print(problem)
     return 1 if problems else 0
