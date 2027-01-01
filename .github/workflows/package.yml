@@ -87,6 +87,28 @@ jobs:
           PY2
           grep -n "kCtlFlush=" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-200
 
+      - name: Gate the registerService refresh-properties publication on gop-refresh-props
+        run: |
+          # vsync>60 makes registerService call native_legacy_set_refresh_properties(this) before the service is
+          # registered; on TB371FC a boot with vsync=120 never reached the USB debug console (7 boot attempts lost).
+          # gop-refresh-props=0 skips that call so the rest of the 120 Hz path can be tested and the crash isolated.
+          python3 - UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp <<'PY3'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding='utf-8')
+          old = "        if(primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);"
+          new = ("        unsigned propsOn=1;PE_parse_boot_argn(\"gop-refresh-props\",&propsOn,sizeof(propsOn));\n"
+                 "        if(propsOn && primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);")
+          if text.count(old) == 1:
+              path.write_text(text.replace(old, new, 1), encoding='utf-8')
+          elif text.count(new) == 1:
+              pass
+          else:
+              sys.exit(f'refresh-properties anchor found {text.count(old)} times')
+          PY3
+          grep -n "gop-refresh-props" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-160
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Denis0x00/uefi-j716f

@@ -59,6 +59,31 @@ workflows:
           PY2
           grep -n "kCtlFlush=" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" | cut -c1-200
 
+      - name: Gate the registerService refresh-properties publication on gop-refresh-props
+        script: |
+          set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
+          # vsync>60 makes registerService call native_legacy_set_refresh_properties(this) before the service is
+          # registered; on TB371FC a boot with vsync=120 never reached the USB debug console (7 boot attempts lost).
+          # gop-refresh-props=0 skips that call so the rest of the 120 Hz path can be tested and the crash isolated.
+          python3 - "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" <<'PY3'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text(encoding='utf-8')
+          old = "        if(primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);"
+          new = ("        unsigned propsOn=1;PE_parse_boot_argn(\"gop-refresh-props\",&propsOn,sizeof(propsOn));\n"
+                 "        if(propsOn && primary && hz>60 && hz<=240)native_legacy_set_refresh_properties(this);")
+          if text.count(old) == 1:
+              path.write_text(text.replace(old, new, 1), encoding='utf-8')
+          elif text.count(new) == 1:
+              pass
+          else:
+              sys.exit(f'refresh-properties anchor found {text.count(old)} times')
+          PY3
+          grep -n "gop-refresh-props" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp" | cut -c1-160
+
       - name: Clone pinned uefi-j716f and apply TB371FC 2944x1840 patch
         script: |
           set -euo pipefail
