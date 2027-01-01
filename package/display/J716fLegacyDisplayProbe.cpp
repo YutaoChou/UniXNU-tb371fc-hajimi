@@ -31,9 +31,6 @@ extern "C" IOService *native_gop_presenter_create(void);
 extern "C" bool native_gop_gpu_offer(IOService *presenter, void *display,
                                      IOMemoryDescriptor *memory, uint64_t stride,
                                      uint32_t width, uint32_t height, uint32_t format);
-// fb-pipe: the GPU hand-off presenter's two private scanout frames (patches/unixnu-core/0006-GopFramebuffer-*.patch).
-extern "C" IOMemoryDescriptor *native_gop_pipe_memory(IOService *presenter);
-extern "C" unsigned native_gop_pipe_slots(IOService *presenter);
 extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService *nub);
 extern "C" void j716f_keystore_probe(void);
 extern "C" void j716f_hid_input_probe(void);
@@ -210,19 +207,6 @@ bool native_legacy_gpu_offer(void *display, IOMemoryDescriptor *memory, uint64_t
   IOService *presenter = __atomic_load_n(&g_gpu_handoff_presenter, __ATOMIC_ACQUIRE);
   return presenter != nullptr &&
          native_gop_gpu_offer(presenter, display, memory, stride, width, height, format);
-}
-
-// fb-pipe (the display's frame pipeline, scripts/patch-gopframebuffer-pipeb.py): the presenter's private frames, one
-// retained descriptor the display driver keeps, and their count (0 until the presenter exists). The display engine's
-// address window holds them in slots 4 and 5 (J716F_DPU_SLOTS 6); direct scanout keeps slots 0..3.
-IOMemoryDescriptor *native_legacy_pipe_memory(void) {
-  IOService *presenter = __atomic_load_n(&g_gpu_handoff_presenter, __ATOMIC_ACQUIRE);
-  return presenter != nullptr ? native_gop_pipe_memory(presenter) : nullptr;
-}
-
-unsigned native_legacy_pipe_slots(void) {
-  IOService *presenter = __atomic_load_n(&g_gpu_handoff_presenter, __ATOMIC_ACQUIRE);
-  return presenter != nullptr ? native_gop_pipe_slots(presenter) : 0U;
 }
 
 void native_legacy_gpu_fallback_observed(int status) {

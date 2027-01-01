@@ -30,6 +30,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -201,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="runtime trust.json (or report.json) whose CDHashes get one more trust module")
     ap.add_argument("--menu-extra", action="append", default=[], metavar="ID|TITLE|ARGS",
                     help="one more boot-menu entry with ARGS appended to the kernel arguments")
+    ap.add_argument("--menu-timeout", type=int, metavar="SEC",
+                    help="boot-menu countdown before the default entry (the package payload waits for a key: -1)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
@@ -279,12 +282,27 @@ def main(argv: list[str] | None = None) -> int:
         cmd_payload += [f"--kernel-arg={arg}"]
     subprocess.run(cmd_payload, cwd=core, env=env, check=True)
 
-    # 3. an extra boot-menu entry, written into the payload FAT volume before bootimg packs it.
+    # 3. boot-menu edits (countdown, extra entries), written into the payload FAT volume before bootimg packs it.
     payload_img = core / OUT_REL / "payload/payload.img"
+    toml = "::/EFI/UniXNU/unixnu.toml"
+
+    def read_menu():
+        return subprocess.run(["mtype", "-i", str(payload_img), toml], check=True, capture_output=True).stdout.decode()
+
+    def write_menu(text):
+        tmp = out / "unixnu.toml"
+        tmp.write_text(text, encoding="utf-8")
+        subprocess.run(["mcopy", "-o", "-i", str(payload_img), str(tmp), toml], check=True)
+
+    if a.menu_timeout is not None:
+        current, replaced = re.subn(r"(?m)^timeout = -?\d+$", f"timeout = {a.menu_timeout}", read_menu())
+        if replaced != 1:
+            raise SystemExit("unixnu.toml: expected exactly one boot timeout line")
+        write_menu(current)
+        print(f"MENU_TIMEOUT {a.menu_timeout}s")
     for spec in a.menu_extra:
         entry_id, title, extra = spec.split("|", 2)
-        toml = f"::/EFI/UniXNU/unixnu.toml"
-        current = subprocess.run(["mtype", "-i", str(payload_img), toml], check=True, capture_output=True).stdout.decode()
+        current = read_menu()
         if f'id = "{entry_id}"' in current:
             raise SystemExit(f"boot entry {entry_id} already exists")
         base_args = next(l for l in current.splitlines() if l.startswith("args = "))
@@ -294,10 +312,7 @@ def main(argv: list[str] | None = None) -> int:
         anchor = '[[entry]]\nid = "reset"'
         if anchor not in current:
             raise SystemExit("unixnu.toml has no reset entry to insert before")
-        new = current.replace(anchor, block + anchor, 1)
-        tmp = out / "unixnu.toml"
-        tmp.write_text(new, encoding="utf-8")
-        subprocess.run(["mcopy", "-o", "-i", str(payload_img), str(tmp), toml], check=True)
+        write_menu(current.replace(anchor, block + anchor, 1))
         print(f"MENU_ENTRY {entry_id} '{title}' +{extra}")
     boot, boot_parts = rebuild_bootimg(a.base_boot.resolve(), payload_img, mkbootimg, out / "bootimg")
     shutil.copy2(boot, out / "boot.img")
