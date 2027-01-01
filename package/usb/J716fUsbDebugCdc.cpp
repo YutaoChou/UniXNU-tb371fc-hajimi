@@ -53,6 +53,11 @@ extern volatile uint32_t j716f_legacy_gpu_handoff_ready __attribute__((weak_impo
 extern volatile uint32_t j716f_legacy_gpu_fallbacks __attribute__((weak_import));
 extern volatile uint64_t native_gop_gpu_offers __attribute__((weak_import));
 extern volatile uint64_t native_gop_gpu_completions __attribute__((weak_import));
+// core 13774047 GopFramebuffer direct-scanout counters (NativeLegacyDisplay.cpp; meanings in docs/porting/display.md):
+// [0] flips, [1] surfaces mapped, [2] map failures, [3] latches over 50 ms, [4] longest latch us, [5] latch total us,
+// [6] surfaces let go, [7] swaps that fell back to the copy, [8] flips back to boot memory, [9] swaps held for the GPU,
+// [10] total GPU wait us, [11] longest wait us, [12] waits reaching 250 ms, [13] waits of 8 ms or more.
+extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_state __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_gpt __attribute__((weak_import));
 extern volatile uint64_t native_data_persist_first_lba __attribute__((weak_import));
@@ -896,6 +901,19 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                  static_cast<unsigned long long>(&native_gop_gpu_completions ? native_gop_gpu_completions : 0ULL),
                  &j716f_legacy_gpu_fallbacks ? j716f_legacy_gpu_fallbacks : 0u);
         s.reply.writeStr(buf);
+        if (&native_legacy_direct) {
+            snprintf(buf, sizeof(buf),
+                     "[usb] DIRECT: flips=%u mapped=%u mapfail=%u late50=%u latch_max_us=%u latch_mean_us=%u letgo=%u "
+                     "copyfb=%u bootfb=%u held=%u wait_mean_us=%u wait_max_us=%u wait250=%u wait8=%u\r\n",
+                     native_legacy_direct[0], native_legacy_direct[1], native_legacy_direct[2],
+                     native_legacy_direct[3], native_legacy_direct[4],
+                     native_legacy_direct[0] ? native_legacy_direct[5] / native_legacy_direct[0] : 0u,
+                     native_legacy_direct[6], native_legacy_direct[7], native_legacy_direct[8],
+                     native_legacy_direct[9],
+                     native_legacy_direct[9] ? native_legacy_direct[10] / native_legacy_direct[9] : 0u,
+                     native_legacy_direct[11], native_legacy_direct[12], native_legacy_direct[13]);
+            s.reply.writeStr(buf);
+        }
         /* TB371FC: the timing the bootloader left in the two display interfaces (qcom,sde-intf-off 0x6b000 and
          * 0x6b800), read only. HSYNC_CTL holds hsync_period << 16; VSYNC_PERIOD_F0 holds the pixels per frame
          * (vsync_period * hsync_period): 1745 * 2050 = 3577250 is the panel's 120 Hz mode, twice that its 60 Hz.
