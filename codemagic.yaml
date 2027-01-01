@@ -96,6 +96,8 @@ workflows:
           # 11-inch iPad Pro size (1194x834 pt) and the two VIG pipes fetch that picture 1:1, centred. Without the
           # boot arguments the driver behaves exactly as before. The script fails the build if an anchor drifted.
           set -euo pipefail
+          DEVICE="${CM_BUILD_DIR:-$PWD}"
+          WS="$(dirname "$DEVICE")"
           python3 scripts/stage-gopframebuffer-letterbox.py "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
           grep -c "rectProgram" "$WS/UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp"
 
