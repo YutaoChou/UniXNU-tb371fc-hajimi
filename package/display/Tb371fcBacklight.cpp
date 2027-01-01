@@ -44,6 +44,7 @@
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
 void j716f_backlight_static_init(void) __asm__("__GLOBAL__sub_I_Tb371fcBacklight.cpp");
+int tb371fc_ktz8866_set(unsigned level);
 
 // Telemetry array:
 //   [0] stage (1 mapped, 2 pins configured, 3 published diag, 4 published as AppleARMBacklight, <0 failure)
@@ -133,15 +134,20 @@ class Tb371fcBacklight : public IOService {
 
     bool applyHardware(uint32_t value) {
         if (!gTlmmVa) return false;
-        const uint32_t out = value > 0u ? kPinOutBit : 0u;
-        for (const BacklightPin &pin : kPins) {
-            gTlmmVa[(pinCtl(pin) + 4u) / 4u] = out;
-            __asm__ volatile("dsb sy" ::: "memory");
+        // Keep the four power pins high (HWEN on) and drive brightness through the dual KTZ8866 chips: level 0 maps to
+        // brightness 0 and clears BL_EN bit 6 (the panel goes dark at lock), >0 restores it. The GPIO low path from
+        // stage one would cut HWEN and leave the KTZ8866 I2C unreachable.
+        const uint32_t ktzLevel = (value * 1023u) / kMaxLevel;
+        const int rc = tb371fc_ktz8866_set(ktzLevel);
+        j716f_backlight_stats[2] = static_cast<int32_t>(value);
+        if (rc == 0) {
+            j716f_backlight_stats[3] = j716f_backlight_stats[3] + 1;
+            j716f_backlight_stats[5] = 0;
+            return true;
         }
-        j716f_backlight_stats[2] = static_cast<int32_t>(value > 0u ? kMaxLevel : 0);
-        j716f_backlight_stats[3] = j716f_backlight_stats[3] + 1;
-        j716f_backlight_stats[5] = 0;
-        return true;
+        j716f_backlight_stats[4] = j716f_backlight_stats[4] + 1;
+        j716f_backlight_stats[5] = rc;
+        return false;
     }
 
     void publishLevel(uint32_t value) {
@@ -220,6 +226,7 @@ public:
         j716f_backlight_stats[15] = impersonated ? 1 : 0;
 
         publishLevel(level);
+        (void)applyHardware(level);
         registerService();
         j716f_backlight_stats[0] = impersonated ? 4 : 3;
         return true;

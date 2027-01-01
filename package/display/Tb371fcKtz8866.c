@@ -235,12 +235,15 @@ static void start_step(Tb371fcKtz8866 *k, KtzChip *ch, uint32_t now_us)
         }
     } else {
         const uint16_t brightness = ktz_brightness(k->level);
-        /* BL_EN stays as it is when bit 6 is already set: read-modify-write only when the read showed it clear. When the read
-         * showed all six current-sink enables clear the chip is unpowered or never brought up (e.g. the tb371-backlight GPIO
-         * stage holds the shared HWEN low at its level 0), so bit 6 is not lit into it alone and the chip fails the job. */
+        /* Match the mainline ktz8866 driver: brightness 0 clears BL_EN bit 6 (backlight off), brightness > 0 sets it
+         * again. The six current-sink enables stay as the boot loader left them; when all six read clear the chip is
+         * unpowered or never brought up, so bit 6 is not lit into it alone and the chip fails the job. */
+        const bool wantOn = brightness > 0u;
+        const uint8_t wantBlEn = wantOn ? (uint8_t)(ch->bl_en | KTZ_BL_EN_BIT)
+                                        : (uint8_t)(ch->bl_en & ~KTZ_BL_EN_BIT);
         if (ch->step == KtzStepWriteBlEn) {
-            if (ch->bl_en & KTZ_BL_EN_BIT) ch->step = KtzStepWriteLsb;
-            else if (!(ch->bl_en & KTZ_BL_EN_SINKS_MASK)) {
+            if (wantBlEn == ch->bl_en) ch->step = KtzStepWriteLsb;
+            else if (wantOn && !(ch->bl_en & KTZ_BL_EN_SINKS_MASK)) {
                 fail(k, ch, KTZ_ERR_BL_SINKS_OFF, 0);
                 return;
             }
@@ -250,7 +253,7 @@ static void start_step(Tb371fcKtz8866 *k, KtzChip *ch, uint32_t now_us)
             rc = geni_i2c_start_read(&ch->bus, KTZ_REG_BL_EN);
             break;
         case KtzStepWriteBlEn:
-            rc = geni_i2c_start_write(&ch->bus, KTZ_REG_BL_EN, (uint8_t)(ch->bl_en | KTZ_BL_EN_BIT));
+            rc = geni_i2c_start_write(&ch->bus, KTZ_REG_BL_EN, wantBlEn);
             break;
         case KtzStepWriteLsb:
             rc = geni_i2c_start_write(&ch->bus, KTZ_REG_BRT_LSB, (uint8_t)(brightness & 7u));

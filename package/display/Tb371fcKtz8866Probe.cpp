@@ -455,6 +455,7 @@ int runInitOnce(bool force, unsigned full) {
     IOLog("[TB371FC ktz] init%s: %s xfer=%u joberr=%u\n", full ? " full" : "", ok ? "ok" : "not verified",
           gKtz.transfers, gJobErrors);
     if (ok) gStage = 6;
+    else if (!force) __atomic_store_n(&gInited, 0u, __ATOMIC_RELEASE); // failed init: a later set-level may retry
     return ok ? 0 : -4;
 }
 
@@ -465,7 +466,9 @@ int runInitOnce(bool force, unsigned full) {
 // -5 the level job failed or did not settle.
 extern "C" int tb371fc_ktz8866_set(unsigned level) {
     if (!bringUp()) return -1;
-    const int rc = runInitOnce(false, 0u);
+    // The first brightness write of the boot runs the full stock-aligned init (BL_CFG1 0x02=0xDA and BL_OPTION2
+    // 0x11=0x37); the debug port's bl.init / bl.init full keep their staged behaviour.
+    const int rc = runInitOnce(false, 1u);
     if (rc) return (rc == -3) ? -3 : -4;
     const int src = startJob(KtzJobSetLevel, level, 0u);
     if (src == KTZ_ERR_INIT_GATE) return -4;
