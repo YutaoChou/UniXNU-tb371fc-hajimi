@@ -312,11 +312,14 @@ void cpufreqThread(void *, wait_result_t) {
         want = 0;
         while (want + 1 < l.count && l.khz[want] < need) ++want;
       }
-      if (d > 0) {
+      if (boost) {
+        // Touch interaction boosts all three domains, including the E-cores that run the
+        // display/touch/fence work loops (upstream J716F Phase 4c): app-open and swipe bursts
+        // must not wait for the load formula to catch up.
+        want = l.count - 1U;
+      } else if (d > 0) {
         quiet[d] = busy[d] < 100ULL ? quiet[d] + 1U : 0U;
-        if (boost) {
-          want = l.count - 1U;
-        } else if (quiet[d] < 12U) {
+        if (quiet[d] < 12U) {
           /* An active big cluster runs at its top frequency: interface work comes in short bursts that never
            * reach the busy ratio the formula above scales by (measured on TB371FC: scrolling held the A77
            * cluster at 1286 MHz, half its top speed, and produced 29% fewer frames than cpufreq=3). */

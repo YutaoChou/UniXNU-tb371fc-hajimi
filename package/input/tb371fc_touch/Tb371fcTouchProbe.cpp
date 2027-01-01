@@ -367,7 +367,9 @@ void run(void *, wait_result_t) {
     for (;;) {
         // Poll every 1 ms while a contact is down so finger-lift and swipe velocity
         // are delivered immediately without waiting 250 idle ticks (~500 ms).
-        IOSleep(published ? 1 : 2);
+        // 2 ms while a contact is down (500 Hz sampling, enough for 120 Hz coalesced reports),
+        // 7 ms idle like upstream J716F: fewer SPI transactions and HID wakeups without delaying lift.
+        IOSleep(published ? 2 : 7);
         if (++ticks % 5000 == 0) stage(8);
         const bool edge = (rd(s->irqPin.va, 12) & 1) != 0;
         if (edge) { wr(s->irqPin.va, 12, 0); tb371fc_touch_edges = tb371fc_touch_edges + 1; }
