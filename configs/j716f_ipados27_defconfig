@@ -1,0 +1,51 @@
+# TB-J716F / SM8250-AC / arm64e / iPadOS 27.0.1 (24A446) / xnu-12377.121.6
+#
+# Full 27 port — kernel foundation with Software PAC (Tier 2 + Tier 3).
+# SM8250-AC (Cortex-A77/A55) is ARMv8.2-A without FEAT_PAuth, so the official
+# arm64e profile needs CONFIG_XNU_SW_PAC=y (HAS_SW_PAC); 27 arm64e uses 4 KiB pages.
+#
+# The J716F 17 storage archive is rebuilt against the 24A446 arm64e compile
+# records (build-j716f-storage-active.py) with the upstream 27 owner chain;
+# display/GPU archives are ported in the following stage (see porting.toml).
+
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_NATIVE_AES=n
+CONFIG_XNU_TRUST_CACHE_RUNTIME=y
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_NATIVE_ARCH_TIMER=y
+CONFIG_XNU_NATIVE_PAN=y
+# sheng-platform-power.patch installs the inert XNU_SHENG_PMGR anchor; the J716F
+# PMGR implementation is not ported yet, so the call stays compiled out.
+CONFIG_XNU_SHENG_PMGR=n
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_SW_PAC=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+
+# 4 KiB pages: CONFIG_XNU_ARM64_16K_PAGES stays unset (official arm64e profile).
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n
+CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
+CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_SOURCE_STORAGE=y
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+# SystemOS cryptex APFS volume UUID from profiles/os/ipados-27.0.1-24A446/profile.toml.
+CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="F914C62A-AD00-47C6-8281-5746291C339A"
+# Replaced with the local Data seed volume UUID by the runtime stage.
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="00000000-0000-0000-0000-000000000000"
+CONFIG_XNU_VERIFIED_ROOT_PROBE=n
+
+# Tier 2 trap-once patcher + Tier 3 EL0/EL1 SW-PAC emulator (package/swpac) and the
+# J716F storage/RamBlock/owner archive.
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/j716f-swpac/libJ716fSwPac.a -Wl,-force_load,{tree}/build/j716f-storage-active/libJ716fStorageBringup.a"

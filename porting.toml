@@ -762,3 +762,46 @@ next_action = [
 kind = "source"
 reference = "dts/j716f.dts"
 result = "Board device tree scoped to Stage 5/6 bring-up peripherals"
+
+[[area]]
+id = "upstream-j716f-sync"
+status = "partial"
+components = ["J716fGpuDcvsCore", "A650GmuSetFreq", "J716fButtons power-hold"]
+paths = ["package/gpu", "package/input/J716fButtons.c", "package/input/J716fButtonsCore.h", "patches/unixnu-core"]
+inputs = [
+  "Denis0x00/UniXNU-j716f main 6f63d801 (2026-12-28), content base f0a6964e (2026-11-29): 121 changed paths, 27 conflicting with this tree.",
+  "Pinned UniXNU core 07f09162131b and uefi-j716f 414ff3f7 are unchanged; the kernel patch series is unchanged.",
+]
+configuration = [
+  "gpu-dcvs=1 (or j716f-gpu-dcvs=1) starts the A650 DCVS thread after the KMD is published; off by default, so the GPU stays at j716f-gpu-perf (OPP 7, 670 MHz). Optional: gpu-dcvs-min, gpu-dcvs-span, gpu-dcvs-boost-ms.",
+  "j716f-power-hold=0 restores the old power-key behaviour (long-pressing Power no longer synthesises the Power+VolUp shutdown chord).",
+]
+procedure = [
+  "Three-way merge with synthetic ancestors (base f0a6964e, ours xpad/pipeb2, theirs j716f/main), then every conflicting path decided by hand; the kernel patch series, board.toml, workflows and the storage, HID, battery, USB-debug and display probe files were kept at the pipeb2 versions.",
+  "Host tests on the Mac: J716fGpuDcvsTest.c, J716fButtonsCoreTest.c (arm64, ASan+UBSan) and J716fA650GmuTest.c (x86_64 host mirror with kits/AdrenoFirmware) pass.",
+]
+findings = [
+  "Taken: J716fGpuDcvsCore.h (+test), A650GmuSetFreq() in J716fA650Gmu.c/.h (+test), the DCVS thread and outside-memory pool guard in J716fGpuProbe.cpp, and the J716F buttons power-hold with the TB371FC j716f_buttons_inject_mask() kept.",
+  "Not taken, kept in the tree but not compiled: platform sleep (needs the ArmCpu PR #7 core hook), native USB gadget with its Type-C/OTG battery code (native_usb_* symbols only exist in that stack), the SLPI sensor stack and its NativeHidInput refactor, the R41 UFS transport rewrite (boot-critical path, tied to the staged-apps union), nudgePreemptYield() in J716fA650Ring.cpp (the pinned core has no such ring ABI), and the six new patches/xnu/*.patch (not in series).",
+  "patches/unixnu-core/0001-devicetree-emit-aapl-phandle.patch and 0002-bootimg-support-header-version-2.patch stay: upstream dropped them because UniXNU main merged the changes, but the pinned core 07f0916 has neither.",
+  "Upstream's default tuning boot-args (validation_disables=0x11040, kt_fixed_zones=120, use_contiguous_hint=0, vsync=90) were not adopted: the first two only matter under SCHED_HYGIENE_DEBUG builds or have no recorded rationale, use_contiguous_hint pairs with upstream's pmap patch, and this panel has no 90 Hz mode.",
+  "Upstream's display path (DPU direct scanout) is unchanged since the content base, so the TB371FC display driver already matches it; what the 90 Hz claim adds is the J716F panel itself (native 90 Hz OLED, 2560x1600).",
+]
+completion = [
+  "An image from this branch boots to the desktop like combined-24, and gpu-dcvs=1 shows a GPU[DCVS] row in the debug console's gpu output without HFI vote errors.",
+]
+limits = [
+  "Not built or device-tested yet; the DCVS governor's effect on frame pacing on this panel is unmeasured.",
+]
+next_action = [
+  "Build with Codemagic, flash, then A/B gpu-dcvs=1 under a sustained load (scroll, video) and watch the GPU[DCVS] row and the swap counters.",
+  "Consider the R41 transport rewrite and the platform-sleep stack after the core pin moves past the ArmCpu PR #7 hook.",
+]
+[[area.evidence]]
+kind = "source"
+reference = "package/gpu/J716fGpuProbe.cpp"
+result = "DCVS thread (opt-in) and outside-memory guard merged over the TB371FC fixed VRAM pool runs"
+[[area.evidence]]
+kind = "source"
+reference = "package/input/J716fButtons.c"
+result = "Upstream power-hold state machine merged with the TB371FC injected volume-up mask"
