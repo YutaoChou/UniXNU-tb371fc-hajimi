@@ -19,14 +19,16 @@ RECT = '''    // fb-width/fb-height: the panel keeps its timing; iOS lays out at
     uint32_t rectW=0,rectH=0,panelW=0,panelH=0;
     void rectProgram() {
         if(!rectW || !mdp)return;
-        const uint32_t left=rectW/2u,dx=(panelW-rectW)/2u,dy=(panelH-rectH)/2u;
+        // Coordinates in units of 4 pixels (16 bytes), the DPU's fetch/destination granularity; the split sits
+        // where ABL's right pipe starts (panelW/2) so each pipe stays inside its own layer mixer.
+        const uint32_t dx=((panelW-rectW)/2u)&~3u,dy=((panelH-rectH)/2u)&~3u;
+        const uint32_t left=panelW/2u-dx,right=rectW-left;
         for(unsigned k=0;k<2;++k) {
-            const uint32_t w=k?rectW-left:left;
+            const uint32_t w=k?right:left;
             mdp[(kVig[k]+0x00)/4]=(rectH<<16)|w;          // SRC_SIZE
-            mdp[(kVig[k]+0x04)/4]=(rectH<<16)|rectW;      // SRC_IMG_SIZE: the picture, both pipes alike
-            mdp[(kVig[k]+0x08)/4]=left*k;                 // SRC_XY: where this pipe starts in the picture
+            mdp[(kVig[k]+0x08)/4]=k?left:0u;              // SRC_XY: where this pipe starts in the picture
             mdp[(kVig[k]+0x0c)/4]=(rectH<<16)|w;          // OUT_SIZE
-            mdp[(kVig[k]+0x10)/4]=(dy<<16)|(dx+left*k);   // OUT_XY: centred on the panel
+            mdp[(kVig[k]+0x10)/4]=(dy<<16)|(k?panelW/2u:dx); // OUT_XY: centred on the panel, right pipe at its mixer
         }
     }'''
 
@@ -50,7 +52,7 @@ PAIRS = [
     ('installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);',
      'panelW=(uint32_t)video.v_width;panelH=(uint32_t)video.v_height;\n'
      '            uint32_t fw=0,fh=0;PE_parse_boot_argn("fb-width",&fw,sizeof(fw));PE_parse_boot_argn("fb-height",&fh,sizeof(fh));\n'
-     '            if(fw && fh && !(fw&1u) && fw<=panelW && fh<=panelH){rectW=fw;rectH=fh;IOLog("NativeLegacyDisplay: letterbox %ux%u in %ux%u (fb-width/fb-height)\\n",rectW,rectH,panelW,panelH);}\n'
+     '            if(fw && fh && !(fw&3u) && !(fh&3u) && fw<=panelW && fh<=panelH){rectW=fw;rectH=fh;IOLog("NativeLegacyDisplay: letterbox %ux%u in %ux%u (fb-width/fb-height)\\n",rectW,rectH,panelW,panelH);}\n'
      '            installBootDimensions(rectW?rectW:(uint32_t)video.v_width,rectH?rectH:(uint32_t)video.v_height);'),
     ('valid=width==video.v_width && height==video.v_height;',
      'valid=width==(rectW?rectW:(uint32_t)video.v_width) && height==(rectH?rectH:(uint32_t)video.v_height);'),
