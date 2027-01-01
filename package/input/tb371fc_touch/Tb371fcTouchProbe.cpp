@@ -340,6 +340,22 @@ bool download(Session &s) {
     return stage(8);
 }
 
+// fb-width/fb-height name the picture the display shows inside the panel (J716fLegacyDisplayProbe /
+// stage-gopframebuffer-letterbox.py); touch-rate caps movement reports per second (0: every change).
+void loadLetterbox() {
+    unsigned w = 0, h = 0, rate = 0;
+    if (PE_parse_boot_argn("touch-rate", &rate, sizeof(rate)) && rate <= 1000u) gTouchRate = rate;
+    if (!PE_parse_boot_argn("fb-width", &w, sizeof(w)) || !PE_parse_boot_argn("fb-height", &h, sizeof(h))) return;
+    PE_Video video = {};
+    const bool havePanel = !PE_current_console(&video) && video.v_width && video.v_height;
+    const uint32_t panelW = havePanel ? (uint32_t)video.v_width : 2944u;
+    const uint32_t panelH = havePanel ? (uint32_t)video.v_height : 1840u;
+    tb371fc_touch_letterbox_setup(&gLetterbox, panelW, panelH, w, h);
+    IOLog("[TB371FC touch] letterbox picture=%ux%u panel=%ux%u on=%u off=(%u,%u) span=(%u,%u) rate=%u\n",
+          w, h, panelW, panelH, gLetterbox.on, gLetterbox.off_x, gLetterbox.off_y, gLetterbox.span_x,
+          gLetterbox.span_y, gTouchRate);
+}
+
 void run(void *, wait_result_t) {
     loadBootArgCal();
     loadLetterbox();
@@ -495,22 +511,6 @@ extern "C" bool tb371fc_touch_set_cal(uint32_t xmin, uint32_t xmax, uint32_t ymi
     gObsMinY = 0xFFFFu; gObsMaxY = 0u;
     storeCalSnapshot(c, true);
     return true;
-}
-
-// fb-width/fb-height name the picture the display shows inside the panel (J716fLegacyDisplayProbe /
-// stage-gopframebuffer-letterbox.py); touch-rate caps movement reports per second (0: every change).
-void loadLetterbox() {
-    unsigned w = 0, h = 0, rate = 0;
-    if (PE_parse_boot_argn("touch-rate", &rate, sizeof(rate)) && rate <= 1000u) gTouchRate = rate;
-    if (!PE_parse_boot_argn("fb-width", &w, sizeof(w)) || !PE_parse_boot_argn("fb-height", &h, sizeof(h))) return;
-    PE_Video video = {};
-    const bool havePanel = !PE_current_console(&video) && video.v_width && video.v_height;
-    const uint32_t panelW = havePanel ? (uint32_t)video.v_width : 2944u;
-    const uint32_t panelH = havePanel ? (uint32_t)video.v_height : 1840u;
-    tb371fc_touch_letterbox_setup(&gLetterbox, panelW, panelH, w, h);
-    IOLog("[TB371FC touch] letterbox picture=%ux%u panel=%ux%u on=%u off=(%u,%u) span=(%u,%u) rate=%u\n",
-          w, h, panelW, panelH, gLetterbox.on, gLetterbox.off_x, gLetterbox.off_y, gLetterbox.span_x,
-          gLetterbox.span_y, gTouchRate);
 }
 
 // The debug port's tap/swipe injection speaks panel pixels too, so it takes the same remap.
