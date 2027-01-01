@@ -109,6 +109,19 @@ workflows:
           git -C "$WS/uefi-j716f" submodule update --init --depth 1 --quiet Common/Mu Common/Mu_OEM_Sample
           git -C "$WS/uefi-j716f" apply --check "$DEVICE/patches/uefi-tb371fc/tb371fc-2944x1840.patch"
           git -C "$WS/uefi-j716f" apply "$DEVICE/patches/uefi-tb371fc/tb371fc-2944x1840.patch"
+          # Build 6b37a3d5 (2027-01-01): VfrLexer.cpp came off this clone with ~512 KiB of NUL bytes appended and
+          # VfrCompile failed twelve minutes in. Re-checkout any source with NUL bytes; fail here if it stays corrupt.
+          bad=0
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            if ! tr -d '\000' < "$f" | cmp -s - "$f"; then
+              echo "NUL bytes in $f: re-checking out"
+              git -C "$(dirname "$f")" checkout --quiet -- "$(basename "$f")" || true
+              if ! tr -d '\000' < "$f" | cmp -s - "$f"; then echo "still corrupt: $f"; bad=1; fi
+            fi
+          done < <(find "$WS/uefi-j716f" -name '*.cpp' -o -name '*.c' -o -name '*.h' | head -20000)
+          [ "$bad" = 0 ] || exit 1
+          echo "uefi sources verified: no NUL bytes"
 
       - name: Install macOS host tools and check Xcode
         script: |
