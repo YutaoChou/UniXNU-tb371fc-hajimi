@@ -1,0 +1,36 @@
+From: yutaozhou <yutaozhou@users.noreply.github.com>
+Subject: [PATCH] firmware: keep the shipped VfrCompile generated files instead of regenerating them
+
+VfrCompile's GNUmakefile regenerates VfrLexer.cpp, VfrSyntax.cpp and EfiVfrParser.cpp from
+VfrSyntax.g with the antlr/dlg binaries it has just built; on a fresh checkout those binaries
+are always newer than the shipped files, so every clean build regenerates them. On the macOS CI
+machines that step is flaky: Codemagic builds 6b2fb0a8, 6b306b77, 6b37a3d5 and 6b37b22a died in
+VfrCompile with a truncated VfrLexer.cpp padded with ~512 KiB of NUL bytes, missing
+VfrLexer::stNNN symbols and EfiVfrParser.cpp parse errors, while the same sources built on a
+retry. Build antlr and dlg first, then mark the shipped generated files newer than both the tools
+and the grammar so make keeps them.
+---
+diff --git a/scripts/unixnu/firmware.py b/scripts/unixnu/firmware.py
+index 13f7c1c..a5883c9 100644
+--- a/scripts/unixnu/firmware.py
++++ b/scripts/unixnu/firmware.py
+@@ -48,6 +48,19 @@ def build(ctx, modules, uefi, edk2, target='DEBUG'):
+     tools = edk2 / 'BaseTools'
+     if not (tools / 'Source/C/bin/GenFw').is_file():
+         log('firmware: building BaseTools')
++        # VfrCompile's GNUmakefile regenerates VfrLexer.cpp/VfrSyntax.cpp/EfiVfrParser.cpp from VfrSyntax.g with the
++        # antlr/dlg binaries it has just built, which are always newer than the shipped files on a fresh checkout.
++        # That regeneration is flaky on fresh macOS checkouts (truncated VfrLexer.cpp padded with NUL bytes, missing
++        # VfrLexer::stNNN symbols, EfiVfrParser.cpp parse errors: Codemagic builds 6b2fb0a8, 6b306b77, 6b37a3d5,
++        # 6b37b22a). Build antlr/dlg first and mark the shipped generated files newer, so make keeps them.
++        vfr = tools / 'Source/C/VfrCompile'
++        if (vfr / 'VfrSyntax.g').is_file() and (vfr / 'Pccts/antlr/makefile').is_file():
++            for pccts in ('antlr', 'dlg'):
++                run(['make', '-C', vfr / 'Pccts' / pccts], log_file=ctx.logs / f'basetools-{pccts}.log')
++            for name in ('VfrSyntax.cpp', 'EfiVfrParser.cpp', 'EfiVfrParser.h', 'VfrParser.dlg', 'VfrTokens.h',
++                         'VfrLexer.cpp', 'VfrLexer.h'):
++                if (vfr / name).is_file():
++                    (vfr / name).touch()
+         run(['make', '-C', tools / 'Source/C', f'-j{ctx.jobs}'], log_file=ctx.logs / 'basetools.log')
+     conf = ctx.work / 'edk2-conf'
+     conf.mkdir(parents=True, exist_ok=True)

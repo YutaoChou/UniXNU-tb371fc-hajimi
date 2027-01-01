@@ -8,6 +8,7 @@ self-contained core patches are required when assembling **real-hardware**
 | --- | --- | --- |
 | `0001-devicetree-emit-aapl-phandle.patch` | `scripts/unixnu/devicetree.py` | XNU `AddPHandle`/`FindPHandle` indexes ADT nodes by `AAPL,phandle`. Without it, timer/GIC interrupt lookup hits a NULL pointer abort in `IODTGetICellCounts`. |
 | `0002-bootimg-support-header-version-2.patch` | `scripts/unixnu/bootimg.py`, `scripts/unixnu/test_bootimg.py` | TB-J716F SM8250 ABL requires Android boot image header v2 (1660-byte header + page-aligned `--dtb` section at `dtb_offset`). Includes offline unit tests (`test_bootimg.py`). |
+| `0005-firmware-keep-shipped-vfrcompile-generated-files.patch` | `scripts/unixnu/firmware.py` | BaseTools' VfrCompile regenerates `VfrLexer.cpp`/`VfrSyntax.cpp`/`EfiVfrParser.cpp` with antlr/dlg it just built; on fresh macOS CI checkouts that step is flaky (Codemagic 6b2fb0a8, 6b306b77, 6b37a3d5, 6b37b22a: truncated/NUL-padded VfrLexer.cpp, missing `VfrLexer::stNNN`). Build antlr/dlg first and mark the shipped generated files newer so make keeps them. |
 
 ## Apply to a Clean `UniXNU/UniXNU` Checkout
 
