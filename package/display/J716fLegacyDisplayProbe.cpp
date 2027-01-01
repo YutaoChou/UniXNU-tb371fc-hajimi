@@ -178,6 +178,12 @@ unsigned native_legacy_refresh_hz(void) {
   return hz;
 }
 
+// The core 13774047 driver builds its vsync tick once at start from native_legacy_refresh_hz() above; the old
+// runtime retime entry point (scripts/patch-gopframebuffer-vsyncrt.py, dropped with the core bump) no longer
+// exists.  Keep the debug port's `vsync <Hz>` command linked and honest: it still changes the probe's answer for
+// the next getRefreshAttributes() read, but a tick that is already armed is not moved.
+extern "C" IOReturn native_legacy_set_vsync_hz(unsigned) { return kIOReturnUnsupported; }
+
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *,
                                             const void *) {
   if (accepted) {
