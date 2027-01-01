@@ -120,7 +120,7 @@ jobs:
           # The panel stays 2944x1840; a menu entry with fb-width=2388 fb-height=1668 makes iOS lay out at the
           # 11-inch iPad Pro size (1194x834 pt) and the two VIG pipes fetch that picture 1:1, centred. Without the
           # boot arguments the driver behaves exactly as before. The script fails the build if an anchor drifted.
-          python3 scripts/stage-gopframebuffer-letterbox.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+          python3 device/scripts/stage-gopframebuffer-letterbox.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
           grep -c "rectProgram" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
