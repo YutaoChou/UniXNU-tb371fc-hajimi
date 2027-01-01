@@ -146,3 +146,41 @@ tb371fc_touch_to_hid(uint16_t native_x, uint16_t native_y,
 {
   tb371fc_touch_map_calibrated(native_x, native_y, 0, hid_x, hid_y);
 }
+
+static uint16_t
+tb371fc_touch_letterbox_axis(uint32_t v, uint32_t off, uint32_t span, uint32_t max)
+{
+  if (v <= off)
+    return 0;
+  if (v >= off + span)
+    return (uint16_t)(max - 1u);
+  return (uint16_t)(((uint64_t)(v - off) * max) / span);
+}
+
+void
+tb371fc_touch_letterbox_setup(Tb371fcTouchLetterbox *lb, uint32_t panel_w, uint32_t panel_h,
+                              uint32_t rect_w, uint32_t rect_h)
+{
+  if (!lb)
+    return;
+  lb->on = 0;
+  if (rect_w == 0u || rect_h == 0u || rect_w > panel_w || rect_h > panel_h)
+    return;
+  lb->span_x = (uint32_t)(((uint64_t)TB371FC_HID_INPUT_X_MAX * rect_w) / panel_w);
+  lb->span_y = (uint32_t)(((uint64_t)TB371FC_HID_INPUT_Y_MAX * rect_h) / panel_h);
+  lb->off_x = (uint32_t)(((uint64_t)TB371FC_HID_INPUT_X_MAX * ((panel_w - rect_w) / 2u)) / panel_w);
+  lb->off_y = (uint32_t)(((uint64_t)TB371FC_HID_INPUT_Y_MAX * ((panel_h - rect_h) / 2u)) / panel_h);
+  lb->on = (lb->span_x != 0u && lb->span_y != 0u) ? 1u : 0u;
+}
+
+void
+tb371fc_touch_letterbox_map(uint16_t *hid_x, uint16_t *hid_y,
+                            const Tb371fcTouchLetterbox *lb)
+{
+  if (!lb || !lb->on)
+    return;
+  if (hid_x != 0)
+    *hid_x = tb371fc_touch_letterbox_axis(*hid_x, lb->off_x, lb->span_x, TB371FC_HID_INPUT_X_MAX);
+  if (hid_y != 0)
+    *hid_y = tb371fc_touch_letterbox_axis(*hid_y, lb->off_y, lb->span_y, TB371FC_HID_INPUT_Y_MAX);
+}

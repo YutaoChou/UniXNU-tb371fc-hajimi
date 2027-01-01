@@ -73,6 +73,7 @@ extern volatile int j716f_buttons_error __attribute__((weak_import));
 extern volatile uint32_t native_touch_seq __attribute__((weak_import));
 extern volatile uint32_t native_touch_count __attribute__((weak_import));
 extern volatile int native_touch_xs[12] __attribute__((weak_import));
+extern void tb371fc_touch_letterbox_apply(int *hx, int *hy) __attribute__((weak_import));
 extern volatile int native_touch_ys[12] __attribute__((weak_import));
 extern volatile int native_touch_ids[12] __attribute__((weak_import));
 extern void native_touch_published(void) __attribute__((weak_import));
@@ -703,6 +704,7 @@ static void publishInjectedTouch(unsigned count, int id, int hx, int hy) {
     if (seq & 1u) ++seq;
     native_touch_seq = seq + 1u;
     __asm__ volatile("dmb ish" ::: "memory");
+    if (&tb371fc_touch_letterbox_apply) tb371fc_touch_letterbox_apply(&hx, &hy);
     native_touch_count = count;
     if (count > 0u) {
         native_touch_ids[0] = id;

@@ -112,6 +112,33 @@ int main(void) {
     assert(hx == 15240u && hy == 10160u);
   }
 
+  /* 7. fb-width/fb-height letterbox: the panel-wide HID range folds onto the centred 2388x1668 picture;
+   *    borders clamp to the picture edge, the panel centre stays the centre, a zero picture leaves values alone. */
+  {
+    Tb371fcTouchLetterbox lb;
+    tb371fc_touch_letterbox_setup(&lb, 2944u, 1840u, 2388u, 1668u);
+    assert(lb.on == 1u && lb.off_x == 2878u && lb.span_x == 24723u && lb.off_y == 949u && lb.span_y == 18420u);
+    hx = 0u; hy = 0u;
+    tb371fc_touch_letterbox_map(&hx, &hy, &lb);
+    assert(hx == 0u && hy == 0u);
+    hx = TB371FC_HID_INPUT_X_MAX - 1u; hy = TB371FC_HID_INPUT_Y_MAX - 1u;
+    tb371fc_touch_letterbox_map(&hx, &hy, &lb);
+    assert(hx == TB371FC_HID_INPUT_X_MAX - 1u && hy == TB371FC_HID_INPUT_Y_MAX - 1u);
+    hx = 15240u; hy = 10160u;
+    tb371fc_touch_letterbox_map(&hx, &hy, &lb);
+    assert(hx >= 15238u && hx <= 15242u && hy >= 10159u && hy <= 10163u);
+    hx = lb.off_x + 1u; hy = lb.off_y + 1u;
+    tb371fc_touch_letterbox_map(&hx, &hy, &lb);
+    assert(hx < 4u && hy < 4u);
+    tb371fc_touch_letterbox_setup(&lb, 2944u, 1840u, 0u, 0u);
+    assert(lb.on == 0u);
+    hx = 1234u; hy = 5678u;
+    tb371fc_touch_letterbox_map(&hx, &hy, &lb);
+    assert(hx == 1234u && hy == 5678u);
+    tb371fc_touch_letterbox_setup(&lb, 2944u, 1840u, 3000u, 1668u);
+    assert(lb.on == 0u);
+  }
+
   printf("Tb371fcTouchReportTest: PASS\n");
   return 0;
 }

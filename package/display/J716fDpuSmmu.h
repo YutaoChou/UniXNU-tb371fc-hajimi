@@ -120,6 +120,7 @@ typedef struct J716fDpuPipeInfo {
     uint32_t stride0;
     uint32_t format;
     uint32_t op_mode;
+    uint32_t src_img_size;
 } J716fDpuPipeInfo;
 
 typedef struct J716fDpuCtlInfo {
@@ -223,6 +224,7 @@ static inline void j716f_dpu_observe_mdp(const J716fDpuRegIo *mdss_io, J716fDpuM
         p->stride0   = mdss_io->rd(mdss_io->ctx, base + J716F_SSPP_SRC_YSTRIDE0);
         p->format    = mdss_io->rd(mdss_io->ctx, base + J716F_SSPP_SRC_FORMAT);
         p->op_mode   = mdss_io->rd(mdss_io->ctx, base + J716F_SSPP_SRC_OP_MODE);
+        p->src_img_size = mdss_io->rd(mdss_io->ctx, base + J716F_SSPP_SRC_IMG_SIZE);
     }
 
     for (uint32_t c = 0; c < J716F_MDP_CTL_COUNT; ++c) {

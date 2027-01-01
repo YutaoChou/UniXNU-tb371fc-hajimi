@@ -64,6 +64,21 @@ void tb371fc_touch_map_calibrated(uint16_t raw_x, uint16_t raw_y,
                                   const Tb371fcTouchCal *cal,
                                   uint16_t *hid_x, uint16_t *hid_y);
 
+/* fb-width/fb-height letterbox: the display shows a standard iPad picture centred on the panel, while the HID
+   range above still spans the whole panel. The remap folds the range onto the picture so a finger on the
+   picture lands where the picture is; touches in the black borders clamp to the picture's edge. */
+typedef struct Tb371fcTouchLetterbox {
+  uint32_t on;
+  uint32_t off_x, span_x;
+  uint32_t off_y, span_y;
+} Tb371fcTouchLetterbox;
+
+void tb371fc_touch_letterbox_setup(Tb371fcTouchLetterbox *lb, uint32_t panel_w, uint32_t panel_h,
+                                   uint32_t rect_w, uint32_t rect_h);
+
+void tb371fc_touch_letterbox_map(uint16_t *hid_x, uint16_t *hid_y,
+                                 const Tb371fcTouchLetterbox *lb);
+
 #ifdef __cplusplus
 }
 #endif

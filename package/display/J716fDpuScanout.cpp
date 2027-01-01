@@ -306,12 +306,13 @@ extern "C" void j716f_dpu_snapshot(char *out, size_t cap) {
         const J716fDpuPipeInfo &p = mdp.pipes[i];
         if (p.src0_addr == 0u && p.src_size == 0u && p.out_size == 0u) continue;
         appendf(out, cap, pos,
-                "[usb] DPU_PIPE %s(0x%05x): addr=0x%08x stride=0x%04x src=%ux%u@(%u,%u) out=%ux%u@(%u,%u) fmt=0x%08x op=0x%08x\r\n",
+                "[usb] DPU_PIPE %s(0x%05x): addr=0x%08x stride=0x%04x src=%ux%u@(%u,%u) out=%ux%u@(%u,%u) img=%ux%u fmt=0x%08x op=0x%08x\r\n",
                 p.name, p.off, p.src0_addr, p.stride0 & 0xFFFFu,
                 p.src_size & 0xFFFFu, p.src_size >> 16,
                 p.src_xy & 0xFFFFu, p.src_xy >> 16,
                 p.out_size & 0xFFFFu, p.out_size >> 16,
                 p.out_xy & 0xFFFFu, p.out_xy >> 16,
+                p.src_img_size & 0xFFFFu, p.src_img_size >> 16,
                 p.format, p.op_mode);
     }
 

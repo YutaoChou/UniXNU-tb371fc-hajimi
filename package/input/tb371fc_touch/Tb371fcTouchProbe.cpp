@@ -76,6 +76,10 @@ volatile uint32_t gDiagFwVer = 0, gDiagPid = 0, gDiagSuperRes = 0, gDiagHighRes 
 volatile uint32_t gDiagInfoX = 0, gDiagInfoY = 0;
 volatile uint32_t gLastRawX = 0, gLastRawY = 0, gLastHidX = 0, gLastHidY = 0, gLastCount = 0;
 volatile uint32_t gObsMinX = 0xFFFFu, gObsMaxX = 0u, gObsMinY = 0xFFFFu, gObsMaxY = 0u;
+// fb-width/fb-height letterbox of the display (set once before the poll thread starts; read-only afterwards).
+Tb371fcTouchLetterbox gLetterbox = {};
+uint32_t gTouchRate = 240u;
+void loadLetterbox();
 
 Tb371fcTouchCal loadCalSnapshot() {
     for (;;) {
@@ -186,6 +190,7 @@ void publishFrame(const Tb371fcTouchFrame &frame) {
         const uint16_t ry = frame.contacts[i].y;
         uint16_t hx = 0, hy = 0;
         tb371fc_touch_map_calibrated(rx, ry, &cal, &hx, &hy);
+        tb371fc_touch_letterbox_map(&hx, &hy, &gLetterbox);
         if (rx < gObsMinX) gObsMinX = rx;
         if (rx > gObsMaxX) gObsMaxX = rx;
         if (ry < gObsMinY) gObsMinY = ry;
@@ -337,6 +342,7 @@ bool download(Session &s) {
 
 void run(void *, wait_result_t) {
     loadBootArgCal();
+    loadLetterbox();
     Session *s = new Session;
     if (!s) { stage(0, -12); return; }
     if (!startBus(*s)) return;
@@ -359,10 +365,10 @@ void run(void *, wait_result_t) {
     Tb371fcTouchFrame pendingFrame = {};
     bool hasPending = false;
     uint64_t lastPublishAbs = 0, publishInterval = 0;
-    // Paired with <mach/mach_time.h> below: cap movement reports at 120 Hz like the panel, while
-    // contact down/up/id changes go out immediately. The 1 ms SPI poll still runs so a lift is
-    // never delayed; moving frames between two 120 Hz ticks collapse to the newest position.
-    nanoseconds_to_absolutetime(8333333ull, &publishInterval);
+    // Movement reports are capped at touch-rate Hz (default 240: at most 4 ms of staleness, a quarter of the
+    // 1000 Hz storm that starved WindowServer's frame updates), while contact down/up/id changes go out
+    // immediately. touch-rate=0 publishes every change. The SPI poll still runs so a lift is never delayed.
+    if (gTouchRate) nanoseconds_to_absolutetime(1000000000ull / gTouchRate, &publishInterval);
     uint8_t report[TB371FC_TOUCH_REPORT_BYTES] = {};
     for (;;) {
         // Poll every 1 ms while a contact is down so finger-lift and swipe velocity
@@ -489,6 +495,30 @@ extern "C" bool tb371fc_touch_set_cal(uint32_t xmin, uint32_t xmax, uint32_t ymi
     gObsMinY = 0xFFFFu; gObsMaxY = 0u;
     storeCalSnapshot(c, true);
     return true;
+}
+
+// fb-width/fb-height name the picture the display shows inside the panel (J716fLegacyDisplayProbe /
+// stage-gopframebuffer-letterbox.py); touch-rate caps movement reports per second (0: every change).
+void loadLetterbox() {
+    unsigned w = 0, h = 0, rate = 0;
+    if (PE_parse_boot_argn("touch-rate", &rate, sizeof(rate)) && rate <= 1000u) gTouchRate = rate;
+    if (!PE_parse_boot_argn("fb-width", &w, sizeof(w)) || !PE_parse_boot_argn("fb-height", &h, sizeof(h))) return;
+    PE_Video video = {};
+    const bool havePanel = !PE_current_console(&video) && video.v_width && video.v_height;
+    const uint32_t panelW = havePanel ? (uint32_t)video.v_width : 2944u;
+    const uint32_t panelH = havePanel ? (uint32_t)video.v_height : 1840u;
+    tb371fc_touch_letterbox_setup(&gLetterbox, panelW, panelH, w, h);
+    IOLog("[TB371FC touch] letterbox picture=%ux%u panel=%ux%u on=%u off=(%u,%u) span=(%u,%u) rate=%u\n",
+          w, h, panelW, panelH, gLetterbox.on, gLetterbox.off_x, gLetterbox.off_y, gLetterbox.span_x,
+          gLetterbox.span_y, gTouchRate);
+}
+
+// The debug port's tap/swipe injection speaks panel pixels too, so it takes the same remap.
+extern "C" void tb371fc_touch_letterbox_apply(int *hx, int *hy) {
+    uint16_t x = (uint16_t)*hx, y = (uint16_t)*hy;
+    tb371fc_touch_letterbox_map(&x, &y, &gLetterbox);
+    *hx = x;
+    *hy = y;
 }
 
 extern "C" void tb371fc_touch_start(void) {

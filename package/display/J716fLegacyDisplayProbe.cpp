@@ -289,7 +289,8 @@ bool native_legacy_gop_mapping_observed(IOService *object, IOMemoryMap *mapping,
   PE_parse_boot_argn("offline-legacy-phase", &phase, sizeof(phase));
   PE_Video video = {};
   if (enabled < 1 || enabled > 3 || phase != 4 || g_unit_scale_chosen ||
-      PE_current_console(&video) || video.v_width != width || video.v_height != height ||
+      // fb-width/fb-height: the picture may be smaller than the panel's boot memory.
+      PE_current_console(&video) || video.v_width < width || video.v_height < height ||
       video.v_rotate != 0 || mapping->getPhysicalAddress() != video.v_baseAddr) {
     return false;
   }

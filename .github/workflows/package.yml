@@ -115,6 +115,14 @@ jobs:
           PY3
           grep -n "gop-refresh-props" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-160
 
+      - name: Stage the fb-width/fb-height letterbox (standard iPad layout at 1:1 scanout)
+        run: |
+          # The panel stays 2944x1840; a menu entry with fb-width=2388 fb-height=1668 makes iOS lay out at the
+          # 11-inch iPad Pro size (1194x834 pt) and the two VIG pipes fetch that picture 1:1, centred. Without the
+          # boot arguments the driver behaves exactly as before. The script fails the build if an anchor drifted.
+          python3 scripts/stage-gopframebuffer-letterbox.py UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+          grep -c "rectProgram" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Denis0x00/uefi-j716f
