@@ -15,6 +15,7 @@
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <mach/kmod.h>
 #include <machine/machine_routines.h>
@@ -183,6 +184,37 @@ unsigned native_legacy_refresh_hz(void) {
 // exists.  Keep the debug port's `vsync <Hz>` command linked and honest: it still changes the probe's answer for
 // the next getRefreshAttributes() read, but a tick that is already armed is not moved.
 extern "C" IOReturn native_legacy_set_vsync_hz(unsigned) { return kIOReturnUnsupported; }
+
+// Independent publisher for IOMFBDisplayRefresh (gop-refresh-props=3), matching the dictionary the original
+// IOMobileFramebufferLegacy::setDisplayRefreshProperties builds from getRefreshAttributes(). Used after the display
+// has been registered, so the board can test the 120 Hz property without the core's pre-registration call.
+int j716f_legacy_publish_refresh_props(IOService *display, unsigned hz) {
+  if (!display || hz <= 60 || hz > 240) return -1;
+  unsigned locked = 0;
+  (void)PE_parse_boot_argn("vsync-fixed", &locked, sizeof(locked));
+  const uint64_t minInterval = (1ull << 32) / hz;
+  const uint64_t maxInterval = (locked == 1u) ? minInterval : ((1ull << 32) / 24);
+  uint64_t minMach = 0, maxMach = 0;
+  nanoseconds_to_absolutetime((minInterval * 1000000000ull) >> 32, &minMach);
+  nanoseconds_to_absolutetime((maxInterval * 1000000000ull) >> 32, &maxMach);
+  OSDictionary *dict = OSDictionary::withCapacity(6);
+  if (!dict) return -2;
+  static const char *const keys[6] = {
+      "displayMinRefreshInterval", "displayMinRefreshIntervalMachTime",
+      "displayMaxRefreshInterval", "displayMaxRefreshIntervalMachTime",
+      "displayRefreshStep", "displayRefreshStepMachTime",
+  };
+  const uint64_t vals[6] = {minInterval, minMach, maxInterval, maxMach, 0, 0};
+  bool ok = true;
+  for (unsigned i = 0; i < 6; ++i) {
+    OSNumber *n = OSNumber::withNumber(static_cast<uint64_t>(static_cast<uint32_t>(vals[i])), 64);
+    if (!n || !dict->setObject(keys[i], n)) ok = false;
+    OSSafeReleaseNULL(n);
+  }
+  if (ok) ok = display->setProperty("IOMFBDisplayRefresh", dict);
+  OSSafeReleaseNULL(dict);
+  return ok ? 0 : -3;
+}
 
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *,
                                             const void *) {
@@ -459,6 +491,13 @@ void native_legacy_display_late_probe(void) {
             g_active_nub = nub;
             j716f_legacy_stage = 10;
             finishUnitScalePolicy(true);
+            unsigned propsMode = 0;
+            if (PE_parse_boot_argn("gop-refresh-props", &propsMode, sizeof(propsMode)) && propsMode == 3) {
+              unsigned hz = 0;
+              (void)PE_parse_boot_argn("vsync", &hz, sizeof(hz));
+              const int prc = j716f_legacy_publish_refresh_props(display, hz);
+              IOLog("[J716F fb] refresh props publish mode=3 rc=%d hz=%u\n", prc, hz);
+            }
             unsigned fb_gpu = 0;
             if (PE_parse_boot_argn("fb-gpu", &fb_gpu, sizeof(fb_gpu)) && fb_gpu == 1) {
               IOService *handoff = native_gop_presenter_create();
