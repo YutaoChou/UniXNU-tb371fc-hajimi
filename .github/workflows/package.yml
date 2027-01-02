@@ -79,10 +79,12 @@ jobs:
                'IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x84000);'),
           ]
           for old, new in pairs:
-              if text.count(old) == 1:
-                  text = text.replace(old, new)
-              else:
-                  print(f'anchor found {text.count(old)} times, left alone: {old[:70]}')
+              if text.count(old) != 1:
+                  # A stale anchor must stop the build: with the J716F constants compiled in,
+                  # dpu-scanout=2 flushes the wrong register and scans the boot framebuffer with
+                  # the wrong stride (2027-01-02 review; the step used to print and go on).
+                  sys.exit(f'anchor found {text.count(old)} times: {old[:70]}')
+              text = text.replace(old, new)
           path.write_text(text, encoding='utf-8')
           PY2
           grep -n "kCtlFlush=" UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp | cut -c1-200
@@ -210,13 +212,15 @@ jobs:
           sudo -n chown -R "$(id -u):$(id -g)" "$DATA_ARTIFACT"
           sudo -n rm -rf "$RUNNER_TEMP/tb371fc-data-seed-work" "$GITHUB_WORKSPACE/.ci-unixnu"
           python3 - <<'PY'
-          import json, os, re
+          import json, os, re, sys
           from pathlib import Path
           meta = json.loads((Path(os.environ["DATA_ARTIFACT"]) / "data-21H461.json").read_text())
           uuid = meta["data_volume_uuid"]
           cfg = Path("device/configs/j716f_defconfig")
           text = cfg.read_text()
-          updated = re.sub(r'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="[^"]+"', f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{uuid}"', text)
+          updated, n = re.subn(r'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="[^"]+"', f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="{uuid}"', text)
+          if n != 1:
+              sys.exit(f'CONFIG_XNU_OWNER_DATA_VOLUME_UUID found {n} times in {cfg}; the kernel would keep the repository UUID')
           cfg.write_text(updated)
           print(f"Bound fresh Data UUID: {uuid}")
           PY

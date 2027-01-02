@@ -97,7 +97,7 @@ kernel_args = [
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
   "armcpu-edge=1",
-  "cpufreq=4",
+  "cpufreq=3",
   "data-reset=1",
   "data-fua=1",
   "-apfs_shared_datavolume",
@@ -119,7 +119,7 @@ kernel_args = [
   "tb371fc-touch=1",
   "j716f-buttons=1",
 ]
-timeout = -1
+timeout = 10
 boot_menu_theme = "oc-like"
 tools = true
 panic_screen = false

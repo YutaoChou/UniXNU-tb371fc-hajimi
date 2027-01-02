@@ -197,7 +197,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--mkbootimg", type=Path, default=None,
                     help="Resources/Scripts/mkbootimg.py of the uefi checkout (default: next to --core)")
     ap.add_argument("--chip-id-file", type=Path, default=None)
-    ap.add_argument("--extra-arg", action="append", default=[], help="kernel boot-arg to append (repeatable)")
+    ap.add_argument("--extra-arg", action="append", default=[],
+                    help="kernel boot-arg appended to the defaults; a default with the same key is replaced")
+    ap.add_argument("--allow-unpinned-trust", action="store_true",
+                    help="pack even when --orig-trust is not the pinned stock 21H461 bundle")
     ap.add_argument("--runtime-dir", action="append", default=[], metavar="NAME=PATH[:MODE]",
                     help="add PATH's files below NAME/ in the addon; MODE=0644 forces non-executable")
     ap.add_argument("--runtime-trust", action="append", default=[], type=Path, metavar="JSON",
@@ -224,8 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     bundle = helpers.build_owner_trust_bundle(
         a.orig_trust.read_bytes(), json.loads(a.trust_json.read_text(encoding="utf-8")),
         expected_orig_sha256=helpers.STOCK_21H461_TRUST_SHA256 if stock_ok else None)
-    if not stock_ok:
-        print("note: the stock trust bundle is not the pinned 21H461 one (sha256 differs from board.toml)")
+    if not stock_ok and not a.allow_unpinned_trust:
+        raise SystemExit("--orig-trust is not the pinned stock 21H461 bundle (sha256 differs from board.toml); "
+                         "pass --allow-unpinned-trust to pack anyway")
     modules = []
     for tf in a.runtime_trust:
         for d in a.runtime_dir:
@@ -242,7 +246,15 @@ def main(argv: list[str] | None = None) -> int:
         n = add_dir(files, name, Path(path), int(mode_text, 8) if mode_text else None)
         print(f"RUNTIME_DIR {name} <- {path} ({n} files)")
 
-    kernel_args = KERNEL_ARGS + a.extra_arg
+    # --extra-arg replaces a default with the same key instead of duplicating it
+    extra_keys = {kv.split("=", 1)[0] for kv in a.extra_arg}
+    kernel_args = [k for k in KERNEL_ARGS if k.split("=", 1)[0] not in extra_keys] + a.extra_arg
+    # The kernel embeds the Data volume UUID it was built with; a seed from another run is not found at boot
+    seed_meta = a.data_ramdisk.with_suffix(".json")
+    if seed_meta.is_file():
+        uuid = json.loads(seed_meta.read_text(encoding="utf-8")).get("data_volume_uuid")
+        if uuid and uuid.encode("ascii") not in a.kernel.read_bytes():
+            raise SystemExit(f"--kernel and --data-ramdisk come from different builds: {uuid} is not in {a.kernel}")
     kernel_bytes, data_bytes = a.kernel.stat().st_size, a.data_ramdisk.stat().st_size
     print(f"KERNEL_SHA256 {sha256(a.kernel)} bytes={kernel_bytes}")
     print(f"COMBINED_ADDON files={len(files)}")
