@@ -38,7 +38,8 @@ import sys
 import zlib
 from pathlib import Path
 
-# combined-25's 'plain' menu entry: the GPU desktop that was measured on 2026-12-27.
+# Default menu entry as flashed on 2027-01-02 (sync-46): the 2026-12-27 GPU desktop plus the
+# 120 Hz refresh properties (sync-38) and the KTZ8866 backlight (sync-43).
 KERNEL_ARGS = [
     "serial=3", "j716f-earlylog=1", "j716f-r41-continue=1", "j716f-skip-setup=1", "j716f-usb=1",
     "j716f-gpu=11", "j716f-gpu-metal=1", "gpu-addon=1", "smp=1", "armcpu-spi-ipi=1",
@@ -51,6 +52,7 @@ KERNEL_ARGS = [
     "tb371fc-touch=1", "j716f-gpu-bw=1", "j716f-battery=3", "aks-sls=3", "dpu-scanout=2",
     "no-lc=1", "tb371-adsp=2", "tb371-audio-hal=1", "tb371-audio=2",
     "tb371-wifi-svc=1", "tb371-wifi=6",
+    "vsync=120", "vsync-fixed=1", "gop-refresh-props=1", "tb371-backlight=1",
 ]
 OUT_REL = Path("out/j716f/ipados-17.7.11-21H461/j716f")
 
