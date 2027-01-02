@@ -73,6 +73,9 @@ extern volatile int j716f_buttons_error __attribute__((weak_import));
 extern volatile uint32_t native_touch_seq __attribute__((weak_import));
 extern volatile uint32_t native_touch_count __attribute__((weak_import));
 extern volatile int native_touch_xs[12] __attribute__((weak_import));
+// Direct scanout (dpu-scanout=2) scans the compositor's surface, not the boot memory the screen.snapshot capture
+// reads; this core entry draws the surface on screen into the boot memory first (weak: kept only when referenced).
+extern void native_legacy_direct_snapshot(void) __attribute__((weak_import));
 extern void tb371fc_touch_letterbox_apply(int *hx, int *hy) __attribute__((weak_import));
 extern volatile int native_touch_ys[12] __attribute__((weak_import));
 extern volatile int native_touch_ids[12] __attribute__((weak_import));
