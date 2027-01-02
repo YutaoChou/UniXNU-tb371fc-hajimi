@@ -78,7 +78,7 @@ volatile uint32_t gLastRawX = 0, gLastRawY = 0, gLastHidX = 0, gLastHidY = 0, gL
 volatile uint32_t gObsMinX = 0xFFFFu, gObsMaxX = 0u, gObsMinY = 0xFFFFu, gObsMaxY = 0u;
 // fb-width/fb-height letterbox of the display (set once before the poll thread starts; read-only afterwards).
 Tb371fcTouchLetterbox gLetterbox = {};
-uint32_t gTouchRate = 240u;
+uint32_t gTouchRate = 240u;  // movement report cap in Hz, 0 = every change; atomically read/written
 void loadLetterbox();
 
 Tb371fcTouchCal loadCalSnapshot() {
@@ -344,7 +344,8 @@ bool download(Session &s) {
 // stage-gopframebuffer-letterbox.py); touch-rate caps movement reports per second (0: every change).
 void loadLetterbox() {
     unsigned w = 0, h = 0, rate = 0;
-    if (PE_parse_boot_argn("touch-rate", &rate, sizeof(rate)) && rate <= 1000u) gTouchRate = rate;
+    if (PE_parse_boot_argn("touch-rate", &rate, sizeof(rate)) && rate <= 1000u)
+        __atomic_store_n(&gTouchRate, rate, __ATOMIC_RELEASE);
     if (!PE_parse_boot_argn("fb-width", &w, sizeof(w)) || !PE_parse_boot_argn("fb-height", &h, sizeof(h))) return;
     PE_Video video = {};
     const bool havePanel = !PE_current_console(&video) && video.v_width && video.v_height;
@@ -353,7 +354,7 @@ void loadLetterbox() {
     tb371fc_touch_letterbox_setup(&gLetterbox, panelW, panelH, w, h);
     IOLog("[TB371FC touch] letterbox picture=%ux%u panel=%ux%u on=%u off=(%u,%u) span=(%u,%u) rate=%u\n",
           w, h, panelW, panelH, gLetterbox.on, gLetterbox.off_x, gLetterbox.off_y, gLetterbox.span_x,
-          gLetterbox.span_y, gTouchRate);
+          gLetterbox.span_y, __atomic_load_n(&gTouchRate, __ATOMIC_ACQUIRE));
 }
 
 void run(void *, wait_result_t) {
@@ -381,18 +382,24 @@ void run(void *, wait_result_t) {
     Tb371fcTouchFrame pendingFrame = {};
     bool hasPending = false;
     uint64_t lastPublishAbs = 0, publishInterval = 0;
+    unsigned rateSeen = 0xFFFFFFFFu, badStreak = 0;
     // Movement reports are capped at touch-rate Hz (default 240: at most 4 ms of staleness, a quarter of the
     // 1000 Hz storm that starved WindowServer's frame updates), while contact down/up/id changes go out
     // immediately. touch-rate=0 publishes every change. The SPI poll still runs so a lift is never delayed.
-    if (gTouchRate) nanoseconds_to_absolutetime(1000000000ull / gTouchRate, &publishInterval);
     uint8_t report[TB371FC_TOUCH_REPORT_BYTES] = {};
     for (;;) {
-        // Poll every 1 ms while a contact is down so finger-lift and swipe velocity
-        // are delivered immediately without waiting 250 idle ticks (~500 ms).
-        // 2 ms while a contact is down (500 Hz sampling, enough for 120 Hz coalesced reports),
-        // 7 ms idle like upstream J716F: fewer SPI transactions and HID wakeups without delaying lift.
-        IOSleep(published ? 2 : 7);
-        if (++ticks % 5000 == 0) stage(8);
+        // touch-rate may change from the debug console (touch.rate): follow it without a restart.
+        const unsigned rate = __atomic_load_n(&gTouchRate, __ATOMIC_ACQUIRE);
+        if (rate != rateSeen) {
+            rateSeen = rate;
+            nanoseconds_to_absolutetime(rate ? 1000000000ull / rate : 0ull, &publishInterval);
+        }
+        // 2 ms while a contact is down (500 Hz sampling, enough for 120 Hz coalesced reports).
+        // 1 ms idle: the IRQ line (GPIO68) is only polled, never taken as an interrupt, so the idle
+        // sleep is the whole touch-down latency. The idle tick costs one MMIO read, no SPI traffic
+        // (2027-01-02 review: the former 7 ms idle added 0-7 ms to every tap).
+        IOSleep(published ? 2 : 1);
+        if (++ticks % 30000 == 0) stage(8);
         const bool edge = (rd(s->irqPin.va, 12) & 1) != 0;
         if (edge) { wr(s->irqPin.va, 12, 0); tb371fc_touch_edges = tb371fc_touch_edges + 1; }
         if (!edge && !published && ++idle < 250) continue;
@@ -403,7 +410,14 @@ void run(void *, wait_result_t) {
             Tb371fcTouchFrame empty = {};
             if (published) { publishFrame(empty); published = 0; lastFrame = empty; }
             hasPending = false;
-            if (++errors >= 3) { stage(9, rc); return; }
+            if (++errors >= 3) {
+                // Three failed reads in a row: re-reset and re-download the firmware instead of leaving
+                // the thread (that cost the touch until reboot).
+                stage(9, rc);
+                errors = 0;
+                if (!download(*s)) IOSleep(500);
+                continue;
+            }
             continue;
         }
         errors = 0;
@@ -413,7 +427,7 @@ void run(void *, wait_result_t) {
             Tb371fcTouchFrame empty = {};
             if (published) { publishFrame(empty); published = 0; lastFrame = empty; }
             hasPending = false;
-            if (recovery == 2 && ++watchdog >= 10) { watchdog = 0; if (!download(*s)) return; }
+            if (recovery == 2 && ++watchdog >= 10) { watchdog = 0; if (!download(*s)) IOSleep(500); }
             continue;
         }
         watchdog = 0;
@@ -430,6 +444,12 @@ void run(void *, wait_result_t) {
         }
         if (dec) {
             tb371fc_touch_bad = tb371fc_touch_bad + 1;
+            if (++badStreak >= 5u && published) {
+                // The controller keeps sending frames we cannot decode: let the fingers go rather
+                // than leave them pressed until a good frame arrives.
+                Tb371fcTouchFrame empty = {};
+                publishFrame(empty); published = 0; lastFrame = empty; hasPending = false;
+            }
             if (badLogged < 5u) {
                 ++badLogged;
                 IOLog("[TB371FC touch] bad#%u chk=%d r[1..8]=%02x %02x %02x %02x %02x %02x %02x %02x r[65]=%02x\n",
@@ -440,6 +460,7 @@ void run(void *, wait_result_t) {
             continue;
         }
         tb371fc_touch_valid = tb371fc_touch_valid + 1;
+        badStreak = 0;
         if (frame.count && goodLogged < 8u) {
             ++goodLogged;
             uint16_t hx = 0, hy = 0;
@@ -511,6 +532,17 @@ extern "C" bool tb371fc_touch_set_cal(uint32_t xmin, uint32_t xmax, uint32_t ymi
     gObsMinY = 0xFFFFu; gObsMaxY = 0u;
     storeCalSnapshot(c, true);
     return true;
+}
+
+// `touch.rate N` from the debug console: sets the movement report cap (0 = every change) without a
+// reflash, so 240 Hz and unthrottled can be A/B measured on the running system.
+extern "C" unsigned tb371fc_touch_set_rate(unsigned hz) {
+    if (hz <= 1000u) __atomic_store_n(&gTouchRate, hz, __ATOMIC_RELEASE);
+    return __atomic_load_n(&gTouchRate, __ATOMIC_ACQUIRE);
+}
+
+extern "C" unsigned tb371fc_touch_get_rate() {
+    return __atomic_load_n(&gTouchRate, __ATOMIC_ACQUIRE);
 }
 
 // The debug port's tap/swipe injection speaks panel pixels too, so it takes the same remap.

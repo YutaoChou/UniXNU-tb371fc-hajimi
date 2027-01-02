@@ -41,7 +41,9 @@ int main(void) {
   assert(frame.contacts[0].width == 2u);
   assert(frame.contacts[0].pressure == 1u);
 
-  /* 2. Tianma two-finger max-corner boundary (2944, 1840) + out-of-range rejection. */
+  /* 2. Tianma two-finger max-corner boundary (2944, 1840); a point past the range is
+     clamped to the edge (a finger at the rim must not fail the whole frame, or the
+     lift never goes out), a duplicated finger id is still rejected. */
   memset(rpt, 0, sizeof(rpt));
   rpt[1] = (1u << 3) | 1u;
   rpt[2] = 0xB8u;
@@ -59,6 +61,12 @@ int main(void) {
   assert(frame.contacts[1].width == 5u && frame.contacts[1].pressure == 42u);
 
   rpt[4] = 0x10u;
+  finalize_checksum(rpt);
+  assert(tb371fc_touch_decode_ex(rpt, sizeof(rpt), 2944u, 1840u, &frame) == 0);
+  assert(frame.count == 2u && frame.contacts[0].x == 2944u && frame.contacts[0].y == 1840u);
+
+  rpt[4] = 0x00u;
+  rpt[7] = (1u << 3) | 2u;
   finalize_checksum(rpt);
   assert(tb371fc_touch_decode_ex(rpt, sizeof(rpt), 2944u, 1840u, &frame) == -1);
 

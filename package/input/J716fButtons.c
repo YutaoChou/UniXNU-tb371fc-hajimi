@@ -59,7 +59,11 @@ void j716f_buttons_inject_mask(uint32_t mask) {
 }
 
 static void publish_single_touch(unsigned count, int id, int x, int y) {
-  native_touch_seq = native_touch_seq + 1U;
+  /* Same seqlock rule as the touch probe and the debug port: never start a write
+     on an odd (in-progress) sequence, or a reader can accept a torn frame. */
+  uint32_t seq = native_touch_seq;
+  if (seq & 1U) ++seq;
+  native_touch_seq = seq + 1U;
   __asm__ volatile("dmb ish" ::: "memory");
   native_touch_count = count;
   if (count > 0) {
@@ -68,7 +72,7 @@ static void publish_single_touch(unsigned count, int id, int x, int y) {
     native_touch_ys[0] = y;
   }
   __asm__ volatile("dmb ish" ::: "memory");
-  native_touch_seq = native_touch_seq + 1U;
+  native_touch_seq = seq + 2U;
   native_touch_published();
 }
 

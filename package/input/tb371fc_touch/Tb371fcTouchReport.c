@@ -80,8 +80,9 @@ tb371fc_touch_decode_ex(const uint8_t *report, size_t length,
       width = report[pos + 5u] ? report[pos + 5u] : 1u;
       pressure = report[99u + slot] ? report[99u + slot] : 1u;
     }
-    if (x > x_lim || y > y_lim)
-      return -1;
+    /* A point past the nominal range is a finger at the edge, not a bad frame: clamp it. */
+    if (x > x_lim) x = x_lim;
+    if (y > y_lim) y = y_lim;
 
     seen |= (uint16_t)(1u << (id - 1u));
     contact = &frame->contacts[frame->count++];

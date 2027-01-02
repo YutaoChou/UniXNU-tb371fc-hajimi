@@ -83,6 +83,8 @@ extern void native_touch_published(void) __attribute__((weak_import));
 extern volatile uint32_t native_touch_injecting __attribute__((weak_import));
 extern void j716f_buttons_inject_mask(uint32_t mask) __attribute__((weak_import));
 extern void tb371fc_touch_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern unsigned tb371fc_touch_set_rate(unsigned hz) __attribute__((weak_import));
+extern unsigned tb371fc_touch_get_rate(void) __attribute__((weak_import));
 extern bool tb371fc_touch_set_cal(uint32_t xmin, uint32_t xmax, uint32_t ymin, uint32_t ymax,
                                   int swap_xy, int flip_x, int flip_y) __attribute__((weak_import));
 extern void tb371fc_wifi_snapshot(char *buf, size_t cap) __attribute__((weak_import));
@@ -957,6 +959,14 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             snprintf(buf, sizeof(buf), "[usb] CLOCK: calendar set to %u\r\n", secs);
             s.reply.writeStr(buf);
         }
+    } else if (strStarts(raw, "touch.rate")) {
+        // touch.rate N: movement report cap in Hz (0 = every change), A/B without a reflash.
+        bool ok = false;
+        const uint32_t hz = parseUint(raw + 10, &ok);
+        if (ok && hz <= 1000u && &tb371fc_touch_set_rate) tb371fc_touch_set_rate(hz);
+        snprintf(buf, sizeof(buf), "[usb] TOUCH: rate=%u (movement reports per second, 0 = every change)\r\n",
+                 &tb371fc_touch_get_rate ? tb371fc_touch_get_rate() : 0u);
+        s.reply.writeStr(buf);
     } else if (strEq(raw, "touch") || strEq(raw, "input") || strEq(raw, "input.status")) {
         snprintf(buf, sizeof(buf),
                  "[usb] TOUCH: stage=%u strokes=%u btn_mask=0x%x btn_chg=%u btn_err=%d\r\n",
