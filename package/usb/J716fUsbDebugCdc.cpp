@@ -962,7 +962,8 @@ static void handleCommand(TerminalSession &s, const char *raw) {
     } else if (strStarts(raw, "touch.rate")) {
         // touch.rate N: movement report cap in Hz (0 = every change), A/B without a reflash.
         bool ok = false;
-        const uint32_t hz = parseUint(raw + 10, &ok);
+        const char *p = raw + 10;
+        const uint32_t hz = parseUint(p, &ok);
         if (ok && hz <= 1000u && &tb371fc_touch_set_rate) tb371fc_touch_set_rate(hz);
         snprintf(buf, sizeof(buf), "[usb] TOUCH: rate=%u (movement reports per second, 0 = every change)\r\n",
                  &tb371fc_touch_get_rate ? tb371fc_touch_get_rate() : 0u);
