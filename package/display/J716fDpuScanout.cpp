@@ -328,6 +328,18 @@ extern "C" void j716f_dpu_snapshot(char *out, size_t cap) {
                 ci.intf_active, ci.fetch_pipe_active, ci.flush_active);
     }
 
+    // Layer mixers 0/1 (0x44000/0x45000): OP_MODE, OUT_SIZE, border colours, and the blend-stage ops at 0x20/0x40/0x60/0x80.
+    static const uint32_t kLm[2] = {0x44000u, 0x45000u};
+    for (unsigned k = 0; k < 2; ++k) {
+        const uint32_t b = J716F_MDP_SUB_OFF + kLm[k];
+        appendf(out, cap, pos,
+                "[usb] DPU_LM%u(0x%05x): op=0x%08x out=%ux%u border0=0x%08x border1=0x%08x blend_op=[%08x %08x %08x %08x]\r\n",
+                k, kLm[k], gMdssVa[(b + 0x00u) / 4u], gMdssVa[(b + 0x04u) / 4u] & 0xFFFFu,
+                gMdssVa[(b + 0x04u) / 4u] >> 16, gMdssVa[(b + 0x08u) / 4u], gMdssVa[(b + 0x10u) / 4u],
+                gMdssVa[(b + 0x20u) / 4u], gMdssVa[(b + 0x40u) / 4u], gMdssVa[(b + 0x60u) / 4u],
+                gMdssVa[(b + 0x80u) / 4u]);
+    }
+
     appendf(out, cap, pos,
             "[usb] DPU_SMMU: scr0=0x%08x idr0=0x%08x idr1=0x%08x idr2=0x%08x gfsr=0x%08x groups=%u valid=%u banks=%u pages=%u matches=%u\r\n",
             smmu.scr0, smmu.idr0, smmu.idr1, smmu.idr2, smmu.sgfsr,

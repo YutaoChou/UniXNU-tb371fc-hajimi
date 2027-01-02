@@ -123,7 +123,13 @@ struct UsbScreenState {
     }
 };
 
+// Direct scanout (dpu-scanout=2) scans the compositor's surface, not the boot memory this capture reads. The core's
+// snapshot entry draws the surface the display is showing into the boot memory (top-left, at the boot row pitch);
+// weak, because the pinned core only keeps it when something references it.
+extern void native_legacy_direct_snapshot(void) __attribute__((weak_import));
+
 static bool usbCaptureAndQueueGsc1(UsbScreenState &sc, UsbReplyRing &reply, bool isSnapshot) {
+    if (isSnapshot && &native_legacy_direct_snapshot) native_legacy_direct_snapshot();
     if (!sc.rgbBuf || !sc.ensureFbMapped()) {
         if (isSnapshot) reply.writeStr("[usb] SCREEN: unavailable (GOP mapping failed)\r\n");
         return false;
